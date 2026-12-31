@@ -4,9 +4,10 @@ import os
 import re
 from typing import Any
 
-import httpx
+# openai's own Timeout: newer openai releases no longer install httpx
+from openai import Timeout
 
-DEFAULT_TIMEOUT = httpx.Timeout(150.0, read=150.0, write=50.0, connect=6.0)
+DEFAULT_TIMEOUT = Timeout(150.0, read=150.0, write=50.0, connect=6.0)
 
 
 def process_multi_choice_prompt(multi_choice_prompt_result: str, candidates: list[str]) -> int:

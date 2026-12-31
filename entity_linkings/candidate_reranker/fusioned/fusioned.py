@@ -12,6 +12,7 @@ from transformers.trainer_utils import TrainOutput
 
 from entity_linkings.trainer import EntityLinkingTrainer, TrainingArguments
 from entity_linkings.utils import BaseSystemOutput, calculate_top1_accuracy
+from entity_linkings.utils.modeling import from_pretrained
 
 from ..base import RerankerBase, RetrieverBase
 from .collator import CollatorForFusioned
@@ -56,7 +57,7 @@ class FUSIONED(RerankerBase):
             self.model = FusionDecoder.from_pretrained(self.config.model_name_or_path)
         else:
             self.tokenizer.add_special_tokens({"additional_special_tokens": [self.config.nil_token]})
-            t5 = AutoModelForSeq2SeqLM.from_pretrained(self.config.model_name_or_path)
+            t5 = from_pretrained(AutoModelForSeq2SeqLM, self.config.model_name_or_path)
             t5.resize_token_embeddings(len(self.tokenizer))
             self.model = FusionDecoder(t5.config)
             self.model.load_t5(t5.state_dict())

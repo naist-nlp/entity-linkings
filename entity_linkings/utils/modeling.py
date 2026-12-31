@@ -32,6 +32,21 @@ class ModelConfig(dict):
         return dict(self)
 
 
+def from_pretrained(model_cls: Any, model_name_or_path: str, **kwargs: Any) -> Any:
+    '''model_cls.from_pretrained, reading safetensors wherever the Hub has them.
+
+    Some models on the Hub, such as allenai/longformer-large-4096, hold only a
+    pytorch_model.bin in their main branch, in the format of PyTorch before 1.6, and their
+    safetensors in a conversion pull request. Recent transformers read the former with
+    ``torch.load(weights_only=True)``, which refuses that format, unless asked for
+    safetensors. A model with none anywhere is read as transformers reads it by default.
+    '''
+    try:
+        return model_cls.from_pretrained(model_name_or_path, use_safetensors=True, **kwargs)
+    except OSError:
+        return model_cls.from_pretrained(model_name_or_path, **kwargs)
+
+
 def load_model(model_name_or_path: str, attn_implementation: Optional[str] = None) -> PreTrainedModel:
     '''
     Args:
@@ -46,11 +61,11 @@ def load_model(model_name_or_path: str, attn_implementation: Optional[str] = Non
         model_cls = ENCODER_DECODER_MODELS.get(type(model_config).__name__, None)
         if not model_cls:
             raise NotImplementedError(f"Encoder-decoder models are not supported. {model_config}")
-        model = model_cls.from_pretrained(model_name_or_path, config=model_config, **kwargs)
+        model = from_pretrained(model_cls, model_name_or_path, config=model_config, **kwargs)
     else:
         if model_config.is_encoder_decoder:
             raise NotImplementedError(f"Encoder-decoder models are not supported. {model_config}")
-        model = AutoModel.from_pretrained(model_name_or_path, config=model_config, **kwargs)
+        model = from_pretrained(AutoModel, model_name_or_path, config=model_config, **kwargs)
     return model
 
 

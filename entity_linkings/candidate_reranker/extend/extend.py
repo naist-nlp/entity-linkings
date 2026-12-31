@@ -16,6 +16,7 @@ from transformers.trainer_utils import TrainOutput
 
 from entity_linkings.trainer import EntityLinkingTrainer, TrainingArguments
 from entity_linkings.utils import BaseSystemOutput, calculate_top1_accuracy
+from entity_linkings.utils.modeling import from_pretrained
 
 from ..base import RerankerBase, RetrieverBase
 from .collator import CollatorForExtend
@@ -56,7 +57,7 @@ class EXTEND(RerankerBase):
             self.config.model_name_or_path,
             attention_window=self.config.attention_window
         )
-        self.model = LongformerForQuestionAnswering.from_pretrained(self.config.model_name_or_path, config=model_config)
+        self.model = from_pretrained(LongformerForQuestionAnswering, self.config.model_name_or_path, config=model_config)
         special_tokens = [self.config.ent_start_token, self.config.ent_end_token, self.config.nil_token]
         self.tokenizer.add_special_tokens({"additional_special_tokens": special_tokens})
         if self.model.config.vocab_size != len(self.tokenizer):
