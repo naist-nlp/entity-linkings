@@ -1,3 +1,4 @@
+import os
 import tempfile
 
 import pytest
@@ -53,6 +54,22 @@ class TestEncoder:
         assert new_embeddings.weight.size() == (new_num_tokens, embedding_dim)
 
     @pytest.mark.parametrize("model_name", MODELS)
+    def test_gradient_checkpointing(self, model_name: str) -> None:
+        model = Encoder(model_name)
+        assert not model.is_gradient_checkpointing
+        model.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})
+        assert model.is_gradient_checkpointing
+
+        model.train()
+        input_ids, attention_mask, labels = mock_input()
+        loss, _ = model(input_ids=input_ids, attention_mask=attention_mask, labels=labels)
+        loss.backward()
+        assert any(p.grad is not None for p in model.encoder.parameters())
+
+        model.gradient_checkpointing_disable()
+        assert not model.is_gradient_checkpointing
+
+    @pytest.mark.parametrize("model_name", MODELS)
     def test_encode(self, model_name: str) -> None:
         model = Encoder(model_name)
         input_ids, attention_mask, _ = mock_input()
@@ -80,5 +97,8 @@ class TestEncoder:
         model = Encoder(model_name)
         with tempfile.TemporaryDirectory() as tmpdir:
             model.save_pretrained(tmpdir)
-            loaded_model = Encoder.from_pretrained(tmpdir)
+            assert not os.path.exists(os.path.join(tmpdir, "model_config.json"))
+            loaded_model = Encoder.from_pretrained(tmpdir, pooling="mean")
             assert isinstance(loaded_model, Encoder)
+            assert loaded_model.config["pooling"] == "mean"
+            torch.testing.assert_close(loaded_model.projection.weight, model.projection.weight)

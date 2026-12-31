@@ -210,4 +210,7 @@ __marimo__/
 *.zip
 *.tar.gz
 *.tar.bz2
+
+# Generated configs (entitylinkings-gen-config)
 .cache/
+.openai_cache/

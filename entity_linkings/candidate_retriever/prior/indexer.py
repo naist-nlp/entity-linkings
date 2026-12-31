@@ -48,8 +48,8 @@ def build_most_simpler_mentions_dict(mention_entities_counter: dict[str, dict[st
 
 
 class MentionPriorIndexer(IndexerBase):
-    def __init__(self, dictionary: EntityDictionary, mention_counter_path: Optional[str] = None) -> None:
-        super().__init__(dictionary)
+    def __init__(self, dictionary: EntityDictionary, mention_counter_path: Optional[str] = None, config: Optional[IndexerBase.Config] = None) -> None:
+        super().__init__(dictionary, config)
         self.mention_counter_path = mention_counter_path
 
     def build_index(self, index_path: str | None = None) -> None:

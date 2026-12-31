@@ -1,7 +1,7 @@
 from importlib.resources import files
 
 import pytest
-from datasets import load_dataset
+from datasets import Dataset, load_dataset
 
 import assets as test_data
 from entity_linkings import load_dictionary
@@ -69,3 +69,10 @@ class TestPrior:
         for inds in candidates:
             assert isinstance(inds, list)
             assert len(inds) == top_k
+
+    def test_nil_is_not_a_negative_of_a_label_missing_from_the_dictionary(self, prior_model: PRIOR) -> None:
+        '''The label resolves to NIL, so NIL is what is left out.'''
+        query = Dataset.from_list([{"id": "q", "text": "Unknown", "entities": [
+            {"start": 0, "end": 7, "label": ["missing-from-the-dictionary"]},
+        ]}])
+        assert dictionary.nil_id not in prior_model.retrieve_candidates(query, top_k=5, only_negative=True)[0]

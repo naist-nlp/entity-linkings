@@ -8,7 +8,7 @@ from tqdm.auto import tqdm
 from entity_linkings.data_utils import EntityDictionary
 from entity_linkings.utils import BaseSystemOutput, calculate_recall_mrr
 
-from ..base import RetrieverBase
+from ..base import IndexerBase, RetrieverBase
 from .indexer import MentionPriorIndexer
 
 logger = logging.getLogger(__name__)
@@ -23,12 +23,19 @@ class PRIOR(RetrieverBase):
 
     config: Config
 
-    def __init__(self, dictionary: EntityDictionary, config: Optional[Config] = None, index_path: Optional[str] = None) -> None:
-        super().__init__(dictionary, config)
+    def __init__(
+            self,
+            dictionary: EntityDictionary,
+            config: Optional[Config] = None,
+            index_path: Optional[str] = None,
+            indexer_config: Optional[IndexerBase.Config] = None,
+            attn_implementation: Optional[str] = None,
+        ) -> None:
+        super().__init__(dictionary, config, indexer_config=indexer_config, attn_implementation=attn_implementation)
         self.indexer = self.create_indexer(index_path=index_path) if index_path is not None else None
 
     def create_indexer(self, index_path: str | None = None) -> MentionPriorIndexer:
-        indexer = MentionPriorIndexer(dictionary=self.dictionary, mention_counter_path=self.config.model_name_or_path)
+        indexer = MentionPriorIndexer(dictionary=self.dictionary, mention_counter_path=self.config.model_name_or_path, config=self.indexer_config)
         indexer.build_index(index_path=index_path)
         return indexer
 
@@ -44,7 +51,7 @@ class PRIOR(RetrieverBase):
             text = example['text']
             queries, labels = [], []
             for ent in example["entities"]:
-                ent_labels = [label for label in ent['label']]
+                ent_labels = [self.dictionary(label)["id"] for label in ent['label']]
                 if not ent_labels:
                     continue
                 queries.append(text[ent["start"]: ent["end"]])
@@ -80,10 +87,12 @@ class PRIOR(RetrieverBase):
             all_result.append(result)
         return all_result
 
-    def retrieve_candidates(self, dataset: Dataset, top_k: int = 5, only_negative: bool = False, batch_size: int = 32, **args: int) -> list[list[str]]:
+    def retrieve_candidates(self, dataset: Dataset, top_k: int = 5, only_negative: bool = False, batch_size: Optional[int] = None, **args: int) -> list[list[str]]:
         if self.indexer is None:
             logger.warning("Indexer not found. Creating indexer with default settings. This may take some time if the index is large.")
             self.indexer = self.create_indexer(index_path=None)
+        if batch_size is None:
+            batch_size = self.indexer_config.search_batch_size
 
         all_candidates, queries, labels = [], [], []
         pbar = tqdm(total=(len(dataset)), desc='Retrieve candidates')
@@ -96,7 +105,7 @@ class PRIOR(RetrieverBase):
                 if not ent['label']:
                     continue
                 queries.append(text[ent["start"]: ent["end"]])
-                labels.append(ent['label'])
+                labels.append([self.dictionary(label)["id"] for label in ent['label']])
             if len(queries) >= batch_size:
                 _, batch_indices = self.indexer.search_knn(queries, top_k=top_k, ignore_ids=labels if only_negative else None)
                 all_candidates.extend(batch_indices)

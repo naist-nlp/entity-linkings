@@ -32,6 +32,7 @@ class CROSSENCODER(RerankerBase):
         ent_end_token: str = "[END_ENT]"
         entity_token: str = "[ENT]"
         nil_token: str = "[NIL]"
+        nil_description: str = "[NIL] is an entity that does not exist in this dictionary."
         pooling: str = 'first'
         max_context_length: int = 128
         max_candidate_length: int = 50
@@ -43,7 +44,7 @@ class CROSSENCODER(RerankerBase):
         super().__init__(retriever, config)
         if os.path.exists(self.config.model_name_or_path):
             self.tokenizer = AutoTokenizer.from_pretrained(self.config.model_name_or_path)
-            self.model = Encoder.from_pretrained(self.config.model_name_or_path)
+            self.model = Encoder.from_pretrained(self.config.model_name_or_path, pooling=self.config.pooling)
         else:
             self.tokenizer = AutoTokenizer.from_pretrained(self.config.model_name_or_path)
             special_tokens = [self.config.ent_start_token, self.config.ent_end_token, self.config.entity_token, self.config.nil_token]
@@ -55,7 +56,15 @@ class CROSSENCODER(RerankerBase):
             self.config.entity_token, self.config.max_context_length,
             self.config.max_candidate_length, self.config.context_window_chars
         )
-        self.dictionary = self.preprocessor.dictionary_preprocess(self.dictionary)
+        self.dictionary = self.preprocessor.dictionary_preprocess(
+            self.dictionary, nil_name=self.config.nil_token, nil_description=self.config.nil_description
+        )
+
+    def save_pretrained(self, save_directory: str) -> None:
+        os.makedirs(save_directory, exist_ok=True)
+        self.model.save_pretrained(save_directory)
+        self.tokenizer.save_pretrained(save_directory)
+        self.save_config(save_directory)
 
     def train(
             self,
@@ -68,21 +77,12 @@ class CROSSENCODER(RerankerBase):
             training_args = TrainingArguments()
         set_seed(training_args.seed)
 
-        train_candidates = self.retriever.retrieve_candidates(
-            train_dataset,
-            only_negative=True,
-            top_k=num_candidates,
-            batch_size=training_args.per_device_eval_batch_size,
+        train_candidates, eval_candidates = self.retrieve_training_candidates(
+            train_dataset, eval_dataset, num_candidates, training_args
         )
         train_dataset = self.preprocessor.dataset_preprocess(train_dataset, train_candidates)
 
         if eval_dataset is not None:
-            eval_candidates = self.retriever.retrieve_candidates(
-                eval_dataset,
-                only_negative=True,
-                top_k=num_candidates,
-                batch_size=training_args.per_device_eval_batch_size,
-            )
             eval_dataset = self.preprocessor.dataset_preprocess(eval_dataset, eval_candidates)
 
         trainer = EntityLinkingTrainer(
@@ -98,9 +98,9 @@ class CROSSENCODER(RerankerBase):
             checkpoint = training_args.resume_from_checkpoint
         results = trainer.train(resume_from_checkpoint=checkpoint)
         trainer.log_metrics("train", results.metrics)
-        if training_args.output_dir is not None:
-            self.model.save_pretrained(training_args.output_dir)
-            self.tokenizer.save_pretrained(training_args.output_dir)
+        # Under torchrun every process gets here; only the main one writes the files
+        if training_args.output_dir is not None and trainer.is_world_process_zero():
+            self.save_pretrained(training_args.output_dir)
             trainer.save_state()
             trainer.save_metrics("train", results.metrics)
         return results
@@ -108,7 +108,7 @@ class CROSSENCODER(RerankerBase):
     @torch.no_grad()
     def evaluate(self, dataset: Dataset, num_candidates: int = 30, batch_size: int = 32, **args: int) -> dict[str, float]:
         candidates = self.retriever.retrieve_candidates(
-            dataset, only_negative=False, top_k=num_candidates, batch_size=batch_size,
+            dataset, only_negative=False, top_k=num_candidates,
         )
 
         self.model.eval()

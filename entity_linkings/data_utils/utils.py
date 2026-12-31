@@ -1,4 +1,5 @@
 import bisect
+import logging
 import random
 from typing import Any
 
@@ -6,14 +7,60 @@ from datasets import Dataset
 
 from .entity_dictionary import EntityDictionary
 
+logger = logging.getLogger(__name__)
+
+
+def warn_unknown_labels(dataset: Dataset, dictionary: EntityDictionary, split: str = "dataset") -> int:
+    '''Warn once about the gold labels missing from the dictionary, which count as NIL.
+
+    Some are normal for a dataset with entities outside the knowledge base, so they are
+    reported together, with their share and a few of them: a large share points at the
+    wrong dictionary, or at ids written another way. The NIL id itself is in the
+    dictionary, so a label meant as NIL is not counted.
+
+    Returns the number of such labels.
+    '''
+    known = dictionary.id_to_index
+    total, missing = 0, 0
+    examples: dict[str, None] = {}
+    for rows in dataset.select_columns(["entities"]).iter(batch_size=1000):
+        for entities in rows["entities"]:
+            for entity in entities:
+                for label in entity["label"]:
+                    total += 1
+                    if label not in known:
+                        missing += 1
+                        if len(examples) < 5:
+                            examples[label] = None
+    if missing:
+        logger.warning(
+            f"{split}: {missing:,} of {total:,} gold labels ({missing / total:.1%}) are missing "
+            f"from the dictionary and count as NIL, e.g. {list(examples)}."
+        )
+    return missing
+
 
 def filter_nil_entities(dataset: Dataset, dictionary: EntityDictionary) -> Dataset:
+    '''Leave out the NIL labels, and the mentions left with no label.
+
+    An id missing from the dictionary counts as NIL, as the dictionary resolves it to the
+    NIL entity. The NIL entity is taken out of the `candidates` as well.
+    '''
+    nil_index = dictionary.get_label_id(dictionary.nil_id)
+
+    def is_nil(entity_id: str) -> bool:
+        return dictionary.get_label_id(entity_id) == nil_index
+
     def filter_fn(example: dict[str, Any]) -> dict[str, Any]:
         entities = []
         for entity in example["entities"]:
-            labels = [label for label in entity["label"] if dictionary(label) != dictionary.nil_id]
+            labels = [label for label in entity["label"] if not is_nil(label)]
             if labels:
-                entities.append({"start": entity["start"], "end": entity["end"], "label": labels})
+                # Keep the other fields (negatives, ...) for whatever reads them next
+                kept = {**entity, "label": labels}
+                if entity.get("candidates") is not None:
+                    kept["candidates"] = [c for c in entity["candidates"] if not is_nil(c)]
+                entities.append(kept)
         example.update({"entities": entities})
         return example
     return dataset.map(filter_fn)

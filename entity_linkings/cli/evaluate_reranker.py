@@ -7,7 +7,11 @@ import torch
 from datasets import load_dataset
 
 from entity_linkings import get_rerankers, get_retrievers, load_dictionary
-from entity_linkings.utils import read_yaml
+from entity_linkings.utils import (
+    INDEXER_CONFIG_SECTION,
+    log_evaluation_to_wandb,
+    read_yaml_section,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -21,45 +25,30 @@ def evaluate(args: Namespace) -> None:
         test_dataset = load_dataset(dataset_id, split='test', cache_dir=args.cache_dir)
     else:
         test_dataset = load_dataset("json", data_files={"test": args.test_file}, cache_dir=args.cache_dir)['test']
+    from entity_linkings.data_utils import warn_unknown_labels
+    warn_unknown_labels(test_dataset, dictionary, "test")
     if args.remove_nil:
         from entity_linkings.data_utils import filter_nil_entities
         test_dataset = filter_nil_entities(test_dataset, dictionary)
 
-    if args.retriever_config is not None:
-        retriever_config = read_yaml(args.retriever_config).get(args.retriever_id, {})
-    else:
-        retriever_config = {}
-    if args.retriever_model_name_or_path is not None:
-        retriever_config["model_name_or_path"] = args.retriever_model_name_or_path
-
-    if args.reranker_config is not None:
-        reranker_config = read_yaml(args.reranker_config).get(args.reranker_id, {})
-    else:
-        reranker_config = {}
-    if args.reranker_model_name_or_path is not None:
-        reranker_config["model_name_or_path"] = args.reranker_model_name_or_path
-
-    if args.wandb:
-        import wandb
-        wandb.init(
-            project=os.environ.get("WANDB_PROJECT", "entity_linking_benchmark"),
-            name=args.reranker_id, tags=["evaluation"]
-        )
-        wandb.log({
-            "retriever_id": args.retriever_id,
-            "reranker_model_name_or_path": reranker_config.get("model_name_or_path", None),
-            "retriever_model_name_or_path": retriever_config.get("model_name_or_path", None),
-            "remove_nil": args.remove_nil,
-            "dataset_id": dataset_id,
-            "test_file": args.test_file,
-            "dictionary_id_or_path": args.dictionary_id_or_path,
-        })
-
     retriever_cls = get_retrievers(args.retriever_id)
-    retriever = retriever_cls(dictionary, config=retriever_cls.Config(**retriever_config), index_path=args.retriever_index_dir)
+    # A trained retriever brings its config along, so --retriever_config is only for
+    # one that has none, such as a model on the Hub (see RetrieverBase.load_config).
+    retriever_config = retriever_cls.load_config(
+        args.retriever_model_name_or_path,
+        model=read_yaml_section(args.retriever_config, args.retriever_id),
+    )
+    indexer_config = retriever_cls.make_indexer_config(read_yaml_section(args.indexer_config, INDEXER_CONFIG_SECTION))
+
+    retriever = retriever_cls(dictionary, config=retriever_config, indexer_config=indexer_config, attn_implementation=args.attn_implementation, index_path=args.retriever_index_dir)
 
     reranker_cls = get_rerankers(args.reranker_id)
-    reranker = reranker_cls(retriever, config=reranker_cls.Config(**reranker_config))
+    # A trained reranker brings its config along, as a trained retriever does
+    reranker_config = reranker_cls.load_config(
+        args.reranker_model_name_or_path,
+        model=read_yaml_section(args.reranker_config, args.reranker_id),
+    )
+    reranker = reranker_cls(retriever, config=reranker_config)
 
     metrics = reranker.evaluate(test_dataset, num_candidates=args.num_candidates, batch_size=args.test_batch_size)
     logger.info(f"Evaluation results: {metrics}")
@@ -70,8 +59,17 @@ def evaluate(args: Namespace) -> None:
             json.dump(metrics, f, indent=4)
         logger.info(f"Saved evaluation results to {output_path}")
     if args.wandb:
-        for key, value in metrics.items():
-            wandb.log({key: value})
+        log_evaluation_to_wandb({
+            "reranker_id": args.reranker_id,
+            "reranker_model_name_or_path": reranker_config.model_name_or_path,
+            "retriever_id": args.retriever_id,
+            "retriever_model_name_or_path": retriever_config.model_name_or_path,
+            "num_candidates": args.num_candidates,
+            "dataset_id": dataset_id,
+            "test_file": args.test_file,
+            "dictionary_id_or_path": args.dictionary_id_or_path,
+            "remove_nil": args.remove_nil,
+        }, metrics)
 
 
 def cli_main() -> None:
@@ -83,6 +81,10 @@ def cli_main() -> None:
     parser.add_argument('--retriever_model_name_or_path', type=str, default=None, help='Name of the retriever model to use.')
     parser.add_argument('--retriever_index_dir', type=str, default=None, help='Path to the retriever index directory.')
     parser.add_argument('--retriever_config', type=str, default=None, help='YAML-based retriever config file.')
+    parser.add_argument('--indexer_config', type=str, default=None,
+                        help='YAML-based config of how the index is built and searched, shared by all retrievers and not saved with a trained one.')
+    parser.add_argument('--attn_implementation', type=str, default=None,
+                        help='Attention implementation the retriever encoders are loaded with, e.g. kernels-community/flash-attn2. Not saved with a trained retriever.')
     parser.add_argument('--dictionary_id_or_path', '-d', type=str, default=None, help='Path to the entity dictionary file.')
     parser.add_argument('--dataset_id', '-D', type=str, default=None, help='Name of the dataset to use.')
     parser.add_argument('--test_file', type=str, default=None, help='Path to the dataset file.')
@@ -91,7 +93,7 @@ def cli_main() -> None:
     parser.add_argument('--remove_nil', action='store_true', default=False, help='Whether to remove nil entities from the dataset.')
     parser.add_argument('--output_dir', type=str, default=None, help='Path to the output directory.')
     parser.add_argument("--cache_dir", type=str, default=None, help='Path to the cache directory.')
-    parser.add_argument('--wandb', action='store_true', default=False, help='Whether to use wandb for logging.')
+    parser.add_argument('--wandb', action='store_true', default=False, help='Whether to log the results to W&B (configured with WANDB_PROJECT, WANDB_NAME, etc.).')
     args = parser.parse_args()
     evaluate(args)
 

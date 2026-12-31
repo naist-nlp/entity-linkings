@@ -1,6 +1,6 @@
 import torch
 
-from .utils import first_token_pooler, last_token_pooler
+from .pooling import first_token_pooler, last_token_pooler
 
 
 def _hidden(batch_size: int = 3, seq_length: int = 5, hidden_size: int = 4) -> torch.Tensor:

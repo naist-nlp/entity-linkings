@@ -1,5 +1,6 @@
 import random
-from typing import Any, Iterator, Optional
+from dataclasses import dataclass
+from typing import Any, Iterator, Optional, cast
 
 from datasets import Dataset
 from transformers import BatchEncoding
@@ -7,7 +8,6 @@ from transformers import BatchEncoding
 from entity_linkings.data_utils import (
     EntityDictionary,
     Preprocessor,
-    cut_context_window,
     preprocess,
     truncate_around_mention,
 )
@@ -57,11 +57,40 @@ def compute_char_to_tokens(context: str, context_mask: list[bool], offsets_map: 
     return char2token
 
 
+@dataclass
+class _CandidateInputs:
+    '''The candidates of a mention as they go to the model, with where each one starts and
+    ends in the text they are joined into, and where the gold ones do.'''
+    ids: list[str]
+    context: str
+    answer_starts: list[int]
+    answer_ends: list[int]
+    offsets: list[tuple[int, int]]
+
+
 class ExtendPreprocessor(Preprocessor):
-    def __init__(self, dictionary: EntityDictionary, candidate_separator: str = "*", **kwargs: Any) -> None:
+    def __init__(
+            self,
+            dictionary: EntityDictionary,
+            candidate_separator: str = "*",
+            nil_name: Optional[str] = None,
+            **kwargs: Any
+        ) -> None:
         super().__init__(**kwargs)
         self.dictionary = dictionary
         self.candidate_separator = candidate_separator
+        # Every mention looks up the names of all its candidates. Read from the dictionary,
+        # each is a row of the Dataset, some hundreds of millions over a large training set.
+        self.entity_names = dict(zip(dictionary.get_entity_ids(), dictionary.get_entity_names()))
+        # The NIL candidate is written with the model's NIL token rather than the
+        # dictionary's name for it, as the other models do.
+        if nil_name is not None:
+            self.entity_names[dictionary.nil_id] = nil_name
+        self.nil_name = self.entity_names[dictionary.nil_id]
+
+    def entity_name(self, entity_id: str) -> str:
+        '''The name the dictionary gives the entity, the NIL one's for an unknown id.'''
+        return self.entity_names.get(entity_id, self.nil_name)
 
     def process_context(
             self, text: str, start: int, end: int,
@@ -71,60 +100,104 @@ class ExtendPreprocessor(Preprocessor):
         if candidate_ids is None:
             raise ValueError("candidate_ids must be provided for ExtendPreprocessor.")
 
-        context, new_start, new_end = cut_context_window(text, start, end, self.context_window_chars)
-        marked_text = context[:new_start] + self.ent_start_token + context[new_start:new_end] + self.ent_end_token + context[new_end:]
-        input_ids = self.tokenizer.encode(marked_text, add_special_tokens=False, truncation=False)
+        input_ids = self.tokenizer.encode(self._process_context(text, start, end), add_special_tokens=False, truncation=False)
+        truncated_input_ids = self._truncate_context(input_ids)
+        candidates = self._candidate_inputs(candidate_ids, labels, train)
 
-        start_marker_idx = input_ids.index(self.start_marker_id)
-        end_marker_idx = input_ids.index(self.end_marker_id)
+        encodings = self.tokenizer(
+            self.tokenizer.decode(truncated_input_ids), candidates.context,
+            return_offsets_mapping=True,
+        )
+        return self._locate_candidates(encodings, encodings.sequence_ids(), candidates, labels, train)
 
-        trunscated_input_ids, _, _ = truncate_around_mention(input_ids, self.max_context_length, start_marker_idx, end_marker_idx + 1)
+    def process_mentions(
+            self, mentions: list[tuple[str, int, int, Optional[list[str]], Optional[list[str]]]],
+            train: bool = False
+        ) -> list[BatchEncoding]:
+        '''process_context of each (text, start, end, candidate_ids, labels), with the
+        tokenizer called once per step for all of them.
 
+        The candidates are drawn in the order of the mentions, so the shuffles while
+        training come out as they do one mention at a time.
+        '''
+        if not mentions:
+            return []
+        if any(candidate_ids is None for _, _, _, candidate_ids, _ in mentions):
+            raise ValueError("candidate_ids must be provided for ExtendPreprocessor.")
+
+        marked_texts = [self._process_context(text, start, end) for text, start, end, _, _ in mentions]
+        all_input_ids = self.tokenizer(marked_texts, add_special_tokens=False, truncation=False)["input_ids"]
+        contexts = self.tokenizer.batch_decode([self._truncate_context(input_ids) for input_ids in all_input_ids])
+        all_candidates = [
+            self._candidate_inputs(cast(list[str], candidate_ids), labels, train)
+            for _, _, _, candidate_ids, labels in mentions
+        ]
+
+        batch = self.tokenizer(contexts, [candidates.context for candidates in all_candidates], return_offsets_mapping=True)
+        return [
+            self._locate_candidates(
+                BatchEncoding({key: batch[key][i] for key in batch.keys()}),
+                batch.sequence_ids(i), candidates, labels, train,
+            )
+            for i, (candidates, (_, _, _, _, labels)) in enumerate(zip(all_candidates, mentions))
+        ]
+
+    def _truncate_context(self, input_ids: list[int]) -> list[int]:
+        # convert_tokens_to_ids is typed to give a list too, but is handed a single token
+        start_marker_idx = input_ids.index(cast(int, self.start_marker_id))
+        end_marker_idx = input_ids.index(cast(int, self.end_marker_id))
+        truncated_input_ids, _, _ = truncate_around_mention(input_ids, self.max_context_length, start_marker_idx, end_marker_idx + 1)
+        return truncated_input_ids
+
+    def _candidate_inputs(self, candidate_ids: list[str], labels: Optional[list[str]], train: bool) -> "_CandidateInputs":
         if labels is not None:
-            gold_titles = [self.dictionary(labels[0])['name']]
+            gold_titles = [self.entity_name(labels[0])]
             if train:
                 candidate_ids = candidate_ids[:-1] + [labels[0]]
                 random.shuffle(candidate_ids)
         else:
             gold_titles = []
 
-        candidate_titles = [self.dictionary(cand)['name'] for cand in candidate_ids]
+        candidate_titles = [self.entity_name(cand) for cand in candidate_ids]
         candidate_context, answer_starts, answer_ends, candidates_offsets = process_candidates(
             candidate_titles, gold_titles, separator=self.candidate_separator
         )
+        return _CandidateInputs(candidate_ids, candidate_context, answer_starts, answer_ends, candidates_offsets)
 
-        encodings = self.tokenizer(
-            self.tokenizer.decode(trunscated_input_ids), candidate_context,
-            return_offsets_mapping=True,
-        )
+    def _locate_candidates(
+            self, encodings: BatchEncoding, sequence_ids: list[Optional[int]],
+            candidates: "_CandidateInputs", labels: Optional[list[str]], train: bool
+        ) -> BatchEncoding:
         char2token = compute_char_to_tokens(
-            candidate_context,
-            [p == 1 for p in encodings.sequence_ids()],
+            candidates.context,
+            [p == 1 for p in sequence_ids],
             encodings["offset_mapping"]
         )
 
-        encodings["candidates"] = candidate_ids
+        encodings["candidates"] = candidates.ids
         encodings["candidates_offsets"] = [
             (char2token[si], char2token[ei - 1] + 1)
-            for si, ei in candidates_offsets
+            for si, ei in candidates.offsets
         ]
         if labels is not None:
             if train:
-                encodings["start_positions"] = [char2token[ans_start] for ans_start in answer_starts]
-                encodings["end_positions"] = [char2token[ans_end - 1] + 1 for ans_end in answer_ends]
+                encodings["start_positions"] = [char2token[ans_start] for ans_start in candidates.answer_starts]
+                encodings["end_positions"] = [char2token[ans_end - 1] + 1 for ans_end in candidates.answer_ends]
             encodings["labels"] = labels
 
         return encodings
 
     def dataset_preprocess(self, dataset: Dataset, candidates_ids: Optional[list[list[str]]] = None, train: bool = False) -> Dataset:
         def _preprocess_example(examples: Dataset) -> Iterator[BatchEncoding]:
-            for i, (text, entity) in enumerate(zip(examples["text"], examples["entity"])):
-                candidate_ids = examples["candidates"][i] if "candidates" in examples else None
-                encodings = self.process_context(
-                    text, entity['start'], entity['end'], candidate_ids,
-                    entity['label'] if 'label' in entity else None, train=train
+            mentions = [
+                (
+                    text, entity['start'], entity['end'],
+                    examples["candidates"][i] if "candidates" in examples else None,
+                    entity['label'] if 'label' in entity else None,
                 )
-                yield encodings
+                for i, (text, entity) in enumerate(zip(examples["text"], examples["entity"]))
+            ]
+            yield from self.process_mentions(mentions, train=train)
         flatten_dataset = self.data_flatten(dataset)
         if candidates_ids is not None:
             assert len(flatten_dataset) == len(candidates_ids)

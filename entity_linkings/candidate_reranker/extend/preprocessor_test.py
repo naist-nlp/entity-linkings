@@ -1,3 +1,4 @@
+import random
 from importlib.resources import files
 
 import pytest
@@ -54,6 +55,41 @@ def test_dataset_preprocess() -> None:
         assert "attention_mask" in processed
         assert "candidates_offsets" in processed
         assert "labels" in processed and processed["labels"]
+
+
+@pytest.mark.parametrize("train", [False, True])
+@pytest.mark.parametrize("max_context_length", [512, 16])
+def test_process_mentions_matches_one_mention_at_a_time(train: bool, max_context_length: int) -> None:
+    short_preprocessor = ExtendPreprocessor(
+        tokenizer=tokenizer,
+        dictionary=dictionary,
+        ent_start_token="[START_ENT]",
+        ent_end_token="[END_ENT]",
+        entity_token="[ENT]",
+        max_context_length=max_context_length,
+    )
+    ids = dictionary.get_entity_ids()
+    mentions = [
+        (sentence, b, e, ids[i: i + 4] + ["unknown-id"], labels)
+        for i, (b, e) in enumerate(spans)
+        for labels in (["000013"], None)
+    ]
+    # The shuffles while training draw from the same sequence either way
+    random.seed(0)
+    expected = [dict(short_preprocessor.process_context(*mention, train=train)) for mention in mentions]
+    random.seed(0)
+    assert [dict(encodings) for encodings in short_preprocessor.process_mentions(mentions, train=train)] == expected
+    assert short_preprocessor.process_mentions([]) == []
+
+
+def test_process_mentions_needs_the_candidates() -> None:
+    with pytest.raises(ValueError, match="candidate_ids"):
+        preprocessor.process_mentions([(sentence, 0, 5, None, None)])
+
+
+def test_entity_name_falls_back_to_nil() -> None:
+    assert preprocessor.entity_name("000013") == dictionary("000013")["name"]
+    assert preprocessor.entity_name("unknown-id") == dictionary.nil_name
 
 
 @pytest.mark.parametrize("gold_titles", [["Meta"], []])

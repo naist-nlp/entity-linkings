@@ -8,7 +8,7 @@ from datasets import Dataset
 from entity_linkings.data_utils import EntityDictionary
 from entity_linkings.utils import BaseSystemOutput, calculate_recall_mrr
 
-from ..base import RetrieverBase
+from ..base import IndexerBase, RetrieverBase
 from .indexer import BM25Indexer
 
 logger = logging.getLogger(__name__)
@@ -21,25 +21,31 @@ class BM25(RetrieverBase):
     @dataclass
     class Config(RetrieverBase.Config):
         language: str = "en"
-        n_threads: int = -1
         subword_tokenizer: Optional[str] = None
         query_type_for_candidate: Literal['mention', 'description'] = 'mention'
-        search_batch_size: int = 1024
 
     config: Config
+    IndexerConfig = BM25Indexer.Config
+    indexer_config: BM25Indexer.Config
 
-    def __init__(self, dictionary: EntityDictionary, config: Optional[Config] = None, index_path: Optional[str] = None) -> None:
-        super().__init__(dictionary, config)
+    def __init__(
+            self,
+            dictionary: EntityDictionary,
+            config: Optional[Config] = None,
+            index_path: Optional[str] = None,
+            indexer_config: Optional[IndexerBase.Config] = None,
+            attn_implementation: Optional[str] = None,
+        ) -> None:
+        super().__init__(dictionary, config, indexer_config=indexer_config, attn_implementation=attn_implementation)
         self.indexer = self.create_indexer(index_path=index_path) if index_path is not None else None
 
     def create_indexer(self, index_path: str | None = None) -> BM25Indexer:
         indexer =  BM25Indexer(
             dictionary=self.dictionary,
             language=self.config.language,
-            n_threads=self.config.n_threads,
             subword_tokenizer=self.config.subword_tokenizer,
             query_type_for_candidate=self.config.query_type_for_candidate,
-            batch_size=self.config.search_batch_size
+            config=self.indexer_config,
         )
         indexer.build_index(index_path=index_path)
         return indexer
@@ -52,7 +58,7 @@ class BM25(RetrieverBase):
         queries, labels = [], []
         for text, entities in zip(dataset["text"], dataset["entities"]):
             for ent in entities:
-                ent_labels = ent['label']
+                ent_labels = [self.dictionary(label)["id"] for label in ent['label']]
                 if not ent_labels:
                     continue
                 if self.config.query_type_for_candidate == 'mention':
@@ -92,7 +98,7 @@ class BM25(RetrieverBase):
             all_result.append(result)
         return all_result
 
-    def retrieve_candidates(self, dataset: Dataset, top_k: int = 5, only_negative: bool = False, batch_size: int = 32, **args: int) -> list[list[str]]:
+    def retrieve_candidates(self, dataset: Dataset, top_k: int = 5, only_negative: bool = False, batch_size: Optional[int] = None, **args: int) -> list[list[str]]:
         if self.indexer is None:
             logger.warning("Indexer not found. Creating indexer with default settings. This may take some time if the index is large.")
             self.indexer = self.create_indexer(index_path=None)
@@ -101,7 +107,7 @@ class BM25(RetrieverBase):
         for example in dataset:
             text = example['text']
             for ent in example["entities"]:
-                ent_labels = ent['label']
+                ent_labels = [self.dictionary(label)["id"] for label in ent['label']]
                 if not ent_labels:
                     continue
                 if self.config.query_type_for_candidate == 'mention':

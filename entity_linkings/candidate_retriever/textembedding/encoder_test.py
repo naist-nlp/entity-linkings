@@ -1,3 +1,4 @@
+import os
 import tempfile
 
 import pytest
@@ -71,6 +72,26 @@ class TestTextEmbeddingModel:
             assert loss.size() == torch.Size([])
             assert logits.size() == (2, 4)
 
+    @pytest.mark.parametrize("model_name", TEXT_EMBEDDING_MODELS)
+    def test_gradient_checkpointing(self, model_name: str) -> None:
+        model = TextEmbeddingModel(model_name)
+        assert not model.is_gradient_checkpointing
+        if not model.encoder.supports_gradient_checkpointing:
+            # MPNet, for one, has no checkpointing in transformers
+            with pytest.raises(ValueError):
+                model.gradient_checkpointing_enable()
+            return
+        model.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})
+        assert model.is_gradient_checkpointing
+
+        model.train()
+        loss, _ = model(**mock_model_inputs())
+        loss.backward()
+        assert any(p.grad is not None for p in model.encoder.parameters())
+
+        model.gradient_checkpointing_disable()
+        assert not model.is_gradient_checkpointing
+
     def test_resize_token_embeddings(self) -> None:
         model = TextEmbeddingModel(TEXT_EMBEDDING_MODELS[0], pooling="mean", distance="cosine")
         model.resize_token_embeddings(100)
@@ -80,5 +101,20 @@ class TestTextEmbeddingModel:
         with tempfile.TemporaryDirectory() as tmpdir:
             model = TextEmbeddingModel(TEXT_EMBEDDING_MODELS[0], pooling="mean", distance="cosine")
             model.save_pretrained(tmpdir)
-            new_model = TextEmbeddingModel.from_pretrained(tmpdir)
-            assert new_model.config == model.config
+            # The settings are the retriever's to save, so only the weights are written here
+            assert not os.path.exists(os.path.join(tmpdir, "encoder_config.json"))
+            new_model = TextEmbeddingModel.from_pretrained(tmpdir, pooling="mean", distance="cosine")
+            assert {**new_model.config, "model_name_or_path": None} == {**model.config, "model_name_or_path": None}
+            for name, weights in model.state_dict().items():
+                assert torch.equal(new_model.state_dict()[name], weights)
+
+    def test_attn_implementation(self) -> None:
+        # eager stands in for flash attention, which needs a GPU
+        model = TextEmbeddingModel(TEXT_EMBEDDING_MODELS[2], attn_implementation="eager")
+        assert model.encoder.config._attn_implementation == "eager"
+        assert "attn_implementation" not in model.config
+        with tempfile.TemporaryDirectory() as tmpdir:
+            model.save_pretrained(tmpdir)
+            assert TextEmbeddingModel.from_pretrained(tmpdir, attn_implementation="eager").encoder.config._attn_implementation == "eager"
+            # Not saved with the model, so it comes back with the default
+            assert TextEmbeddingModel.from_pretrained(tmpdir).encoder.config._attn_implementation != "eager"

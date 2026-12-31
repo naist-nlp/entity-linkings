@@ -1,5 +1,6 @@
 from importlib.resources import files
 
+import pytest
 from datasets import load_dataset
 from transformers import AutoTokenizer
 
@@ -57,6 +58,67 @@ class TestFusionedPreprocessor:
             assert tokens[0] == "<extra_id_2>"
             assert tokenizer.decode(entry["encoding"]) == f"<extra_id_2> {entry['name']}<extra_id_4> {entry['description']}"
             assert len(entry["encoding"]) <= 32
+
+    @pytest.mark.parametrize("with_candidates", [False, True])
+    def test_dataset_preprocess_matches_one_mention_at_a_time(self, with_candidates: bool) -> None:
+        tokenizer = AutoTokenizer.from_pretrained(MODELS[0])
+        preprocessor = FusionedPreprocessor(
+            tokenizer=tokenizer,
+            ent_start_token="<extra_id_6>",
+            ent_end_token="<extra_id_7>",
+            title_token="<extra_id_2>",
+            entity_token="<extra_id_4>",
+            max_context_length=16,
+        )
+        candidates = candidates_ids if with_candidates else None
+        expected = [
+            dict(preprocessor.process_context(
+                row["text"], row["entity"]["start"], row["entity"]["end"],
+                candidates[i] if candidates else None, row["entity"]["label"],
+            ))
+            for i, row in enumerate(preprocessor.data_flatten(dataset))
+        ]
+        assert list(preprocessor.dataset_preprocess(dataset, candidates)) == expected
+
+    def test_process_context_keeps_the_mention_without_special_tokens(self) -> None:
+        # Written out as the encoding was built before the tokenizer was called once per batch
+        tokenizer = AutoTokenizer.from_pretrained(MODELS[0])
+        preprocessor = FusionedPreprocessor(
+            tokenizer=tokenizer,
+            ent_start_token="<extra_id_6>",
+            ent_end_token="<extra_id_7>",
+            title_token="<extra_id_2>",
+            entity_token="<extra_id_4>",
+            max_context_length=16,
+        )
+        for row in preprocessor.data_flatten(dataset):
+            encodings = preprocessor.process_context(row["text"], row["entity"]["start"], row["entity"]["end"])
+            assert encodings["input_ids"].count(preprocessor.start_marker_id) == 1
+            assert encodings["input_ids"].count(preprocessor.end_marker_id) == 1
+            assert len(encodings["input_ids"]) <= 16
+            assert encodings["attention_mask"] == [1] * len(encodings["input_ids"])
+            assert set(encodings.keys()) == {"input_ids", "attention_mask"}
+
+    @pytest.mark.parametrize("max_candidate_length", [100, 4])
+    def test_dictionary_preprocess_matches_one_candidate_at_a_time(self, max_candidate_length: int) -> None:
+        tokenizer = AutoTokenizer.from_pretrained(MODELS[0])
+        preprocessor = FusionedPreprocessor(
+            tokenizer=tokenizer,
+            ent_start_token="<extra_id_6>",
+            ent_end_token="<extra_id_7>",
+            title_token="<extra_id_2>",
+            entity_token="<extra_id_4>",
+            max_candidate_length=max_candidate_length,
+        )
+        for entry in preprocessor.dictionary_preprocess(dictionary):
+            # How each candidate was encoded before the tokenizer was called once per batch
+            expected = tokenizer.encode(
+                "<extra_id_2>" + entry["name"] + "<extra_id_4>" + entry["description"],
+                truncation=True,
+                add_special_tokens=False,
+                max_length=max_candidate_length,
+            )
+            assert entry["encoding"] == expected
 
 
     def test_process_context(self) -> None:

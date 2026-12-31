@@ -3,7 +3,7 @@ from importlib.resources import files
 from typing import Literal
 
 import pytest
-from datasets import load_dataset
+from datasets import Dataset, load_dataset
 
 import assets as test_data
 from entity_linkings import load_dictionary
@@ -22,19 +22,15 @@ dataset = load_dataset("json", data_files={"test": dataset_path})['test']
 class TestBM25Model:
     def test_config(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
-            config = BM25.Config(
-                model_name_or_path=tmpdir,
-                n_threads=4
-            )
+            config = BM25.Config(model_name_or_path=tmpdir)
             assert config.model_name_or_path == tmpdir
-            assert config.n_threads == 4
+            assert BM25.IndexerConfig(n_threads=4).n_threads == 4
 
     def test_init(self) -> None:
         bm25_model = BM25(
             dictionary=dictionary,
-            config=BM25.Config(
-                n_threads=4
-            )
+            config=BM25.Config(),
+            indexer_config=BM25.IndexerConfig(n_threads=4),
         )
         assert isinstance(bm25_model, BM25)
         assert bm25_model.dictionary is not None
@@ -43,6 +39,7 @@ class TestBM25Model:
         assert bm25_model.indexer is None
         bm25_model.predict("Steve Jobs founded Apple.", spans=[(0, 10)])
         assert isinstance(bm25_model.indexer, BM25Indexer)
+        assert bm25_model.indexer.n_threads == 4
 
     def test_evaluate(self) -> None:
         bm25_model = BM25(dictionary=dictionary)
@@ -84,3 +81,22 @@ class TestBM25Model:
         for inds in candidates:
             assert isinstance(inds, list)
             assert len(inds) == top_k
+
+
+@pytest.mark.retriever_bm25
+class TestBM25LabelsMissingFromTheDictionary:
+    '''A gold label missing from the dictionary resolves to NIL, and is compared as NIL.'''
+
+    nil_name = dictionary(dictionary.nil_id)["name"]
+    query = Dataset.from_list([{"id": "q", "text": nil_name, "entities": [
+        {"start": 0, "end": len(nil_name), "label": ["missing-from-the-dictionary"]},
+    ]}])
+
+    def test_returning_nil_counts_as_right(self) -> None:
+        model = BM25(dictionary=dictionary)
+        assert model.retrieve_candidates(self.query, top_k=1)[0] == [dictionary.nil_id]
+        assert model.evaluate(self.query)["recall@1"] == 1.0
+
+    def test_nil_is_not_a_negative_of_itself(self) -> None:
+        model = BM25(dictionary=dictionary)
+        assert dictionary.nil_id not in model.retrieve_candidates(self.query, top_k=3, only_negative=True)[0]
