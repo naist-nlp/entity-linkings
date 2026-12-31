@@ -8,10 +8,13 @@
 <a href="https://pypi.org/project/entity-linkings"><img alt="PyPi" src="https://img.shields.io/pypi/v/entity-linkings"></a>
 <a href="https://github.com/naist-nlp/entity-linkings/blob/main/LICENSE"><img alt="GitHub" src="https://img.shields.io/github/license/naist-nlp/entity-linkings"></a>
 <a href=""><img src="https://github.com/naist-nlp/entity-linkings/actions/workflows/ci.yaml/badge.svg"></a>
+<a href="https://entity-linkings.readthedocs.io/"><img alt="Documentation" src="https://readthedocs.org/projects/entity-linkings/badge/?version=latest"></a>
 </p>
 
-> [!NOTE]
-> After 0.5.0, development of *entity-linkings* moves to [YuSawan/entity-linkings](https://github.com/YuSawan/entity-linkings), and this repository will be archived. The package keeps its name on PyPI, so `pip install entity-linkings` keeps working.
+The documentation is at [entity-linkings.readthedocs.io](https://entity-linkings.readthedocs.io/).
+
+> [!IMPORTANT]
+> Development of *entity-linkings* has moved to [YuSawan/entity-linkings](https://github.com/YuSawan/entity-linkings), and this repository is archived. Please open issues and pull requests there. The package keeps its name on PyPI, so `pip install entity-linkings` keeps working.
 
 
 ## Installation
