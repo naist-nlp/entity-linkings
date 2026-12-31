@@ -16,6 +16,11 @@ logger.setLevel(logging.INFO)
 
 @dataclass
 class TrainingArguments(transformers.TrainingArguments):
+    '''Hugging Face's TrainingArguments, with the defaults the models here are trained with.
+
+    Any of its fields can be set, in Python or under ``training_arguments:`` of
+    ``training_args.yaml``, e.g. ``fp16``, ``bf16`` or ``gradient_checkpointing``.
+    '''
     remove_unused_columns: bool = False
     lr_scheduler_type: str = "linear"
     # warmup_steps took over from warmup_ratio in transformers 5, and reads a float

@@ -9,17 +9,29 @@ from entity_linkings.data_utils import EntityDictionary
 from entity_linkings.utils import BaseSystemOutput, calculate_recall_mrr
 
 from ..base import IndexerBase, RetrieverBase
-from .indexer import BM25Indexer
+from .indexer import BM25Indexer, description_or_name
 
 logger = logging.getLogger(__name__)
 
 
 class BM25(RetrieverBase):
-    '''
-    BM25 model for entity disambiguation
+    '''BM25 over the names (or the names and descriptions) of the entities. Not trained.
+
+    The indexer is configured with ``BM25Indexer.Config``.
     '''
     @dataclass
     class Config(RetrieverBase.Config):
+        '''
+        Attributes:
+            language: The language of the whitespace tokenizer. Only ``"en"`` so far.
+            subword_tokenizer: A Hugging Face tokenizer to split the texts into subwords
+                with, in place of the whitespace tokenizer.
+            query_type_for_candidate: ``"mention"`` indexes the entities' names and
+                searches with the mention. ``"description"`` indexes their names and
+                descriptions, and, in evaluate and retrieve_candidates, searches with the
+                description of the gold entity, as E5BM25 does to find hard negatives.
+                An entity with no description is indexed, and searched for, by its name.
+        '''
         language: str = "en"
         subword_tokenizer: Optional[str] = None
         query_type_for_candidate: Literal['mention', 'description'] = 'mention'
@@ -65,7 +77,7 @@ class BM25(RetrieverBase):
                     queries.append(text[ent["start"]: ent["end"]])
                 else:
                     ent_label = random.choice(ent_labels)
-                    queries.append(self.dictionary(ent_label)["description"])
+                    queries.append(description_or_name(self.dictionary(ent_label)))
                 labels.append(ent_labels)
 
         _, all_indices = self.indexer.search_knn(queries, top_k=100, batch_size=batch_size)
@@ -114,7 +126,7 @@ class BM25(RetrieverBase):
                     queries.append(text[ent["start"]: ent["end"]])
                 else:
                     ent_label = random.choice(ent_labels)
-                    queries.append(self.dictionary(ent_label)["description"])
+                    queries.append(description_or_name(self.dictionary(ent_label)))
                 labels.append(ent_labels)
 
         _, all_candidates = self.indexer.search_knn(

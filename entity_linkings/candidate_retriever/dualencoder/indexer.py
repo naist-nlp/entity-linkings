@@ -23,17 +23,21 @@ logger = getLogger(__name__)
 class FaissIndexer(IndexerBase):
     @dataclass
     class Config(IndexerBase.Config):
-        '''
-        Args:
-            - index_batch_size (int): Entities encoded at a time when building the index
-            - search_batch_size (int): Mentions encoded and searched at a time in retrieve_candidates
-            - use_hnsw (bool): Build an HNSW index instead of a flat one
-            - n_hubs (int): Links per node of the HNSW graph (faiss's M). Fixed once the index is built.
-            - ef_construction (int): Breadth of the search that links each vector into the HNSW graph.
-              Fixed once the index is built.
-            - ef_search (int): Breadth of the HNSW search, raised to the K fetched when that is larger.
-              Applies to a loaded index too, so it can be tuned without rebuilding.
-            - fp16 (bool): Encode under autocast, the mentions as well as the entities
+        '''How the faiss index of the dense retrievers is built and searched.
+
+        Attributes:
+            index_batch_size: Entities encoded at a time when building the index.
+            search_batch_size: Mentions encoded and searched at a time in
+                retrieve_candidates.
+            use_hnsw: Build an HNSW index instead of a flat one.
+            n_hubs: Links per node of the HNSW graph (faiss's M). Fixed once the index
+                is built.
+            ef_construction: Breadth of the search that links each vector into the HNSW
+                graph. Fixed once the index is built.
+            ef_search: Breadth of the HNSW search, raised to the K fetched when that is
+                larger. Applies to a loaded index too, so it can be tuned without
+                rebuilding.
+            fp16: Encode under autocast, the mentions as well as the entities.
         '''
         index_batch_size: int = 128
         search_batch_size: int = 128

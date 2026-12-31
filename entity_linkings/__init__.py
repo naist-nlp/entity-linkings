@@ -10,22 +10,27 @@ from .pipeline import ELPipeline
 
 
 def get_retriever_ids() -> list[str]:
-    '''Generate a list of ids with the class name in lower case.
+    '''The ids of the retrievers, for get_retrievers: the class names in lower case.
+
+    Returns:
+        ``["bm25", "prior", "textembedding", "e5bm25", "dualencoder"]``.
     '''
     ids = list(RETRIEVER_ID2CLS.keys())
     return ids
 
 
 def get_reranker_ids() -> list[str]:
-    '''Generate a list of ids with the class name in lower case.
+    '''The ids of the rerankers, for get_rerankers: the class names in lower case.
+
+    Returns:
+        ``["crossencoder", "chatel", "fevry", "extend", "fusioned"]``.
     '''
     ids = list(RERANKER_ID2CLS.keys())
     return ids
 
 
 def get_model_ids() -> list[str]:
-    '''Generate a list of ids with the class name in lower case.
-    '''
+    '''The ids of the retrievers, then of the rerankers.'''
     ids = list(RETRIEVER_ID2CLS.keys()) + list(RERANKER_ID2CLS.keys())
     return ids
 
@@ -38,7 +43,24 @@ def load_dictionary(
         default_description: str = """{name} is an entity in this dictionary.""",
         cache_dir: Optional[str|os.PathLike] = None,
     ) -> EntityDictionary:
-    '''Generate a dictionary of ids and classes with the class name in lower case as the key.
+    '''Load an entity dictionary, from a JSON Lines file or the Hub.
+
+    Each line of the file is an entity, with an ``id``, a ``name`` and a ``description``.
+    The NIL entity is added to the end, to link the mentions of entities missing from it.
+
+    Args:
+        dictionary_name_or_path: A JSON Lines file, or the id of a public dictionary such
+            as ``"zelda"``, which is loaded from the ``naist-nlp`` organization on the Hub.
+        nil_id: The id of the NIL entity. A gold label missing from the dictionary
+            resolves to it as well.
+        nil_name: The name of the NIL entity.
+        nil_description: The description of the NIL entity.
+        default_description: The description of an entity that has none, formatted with
+            its ``name``.
+        cache_dir: Where the datasets library caches what it downloads and processes.
+
+    Returns:
+        The dictionary.
     '''
     if os.path.isfile(dictionary_name_or_path):
         dictionary = datasets.load_dataset("json", data_files=dictionary_name_or_path, cache_dir=cache_dir, split="train")
@@ -58,9 +80,17 @@ def load_dictionary(
 
 
 def get_retrievers(name: str) -> type[RetrieverBase]:
-    '''Generate a retriever model class.
-    If without_span is True, use SentenceRetrieval class.
-    Otherwise, use Retrieval class.
+    '''The retriever class with the id name.
+
+    Args:
+        name: One of get_retriever_ids(), e.g. ``"e5bm25"``.
+
+    Returns:
+        The class, to be built with a dictionary and a ``Config``, or loaded with
+        ``from_pretrained``.
+
+    Raises:
+        ValueError: If no retriever has the id.
     '''
     if name not in get_retriever_ids():
         raise ValueError(f"The id should be one of {get_retriever_ids()}.")
@@ -68,7 +98,17 @@ def get_retrievers(name: str) -> type[RetrieverBase]:
 
 
 def get_rerankers(name: str) -> type[RerankerBase]:
-    '''Generate a dictionary of ids and classes with the class name in lower case as the key.
+    '''The reranker class with the id name.
+
+    Args:
+        name: One of get_reranker_ids(), e.g. ``"fevry"``.
+
+    Returns:
+        The class, to be built with a retriever and a ``Config``, or loaded with
+        ``from_pretrained``.
+
+    Raises:
+        ValueError: If no reranker has the id.
     '''
     if name not in get_reranker_ids():
         raise ValueError(f"The id should be one of {get_reranker_ids()}.")

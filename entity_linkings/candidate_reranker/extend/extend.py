@@ -25,17 +25,31 @@ from .utils import compute_metrics, select_indices
 
 
 class EXTEND(RerankerBase):
+    '''ExtEnD (Barba et al., 2022): entity linking as extracting the span of the right candidate.
+
+    The names of the candidates follow the context of the mention, and a Longformer
+    extracts the span of the one it links to, as in extractive question answering.
+    '''
 
     @dataclass
     class Config(RerankerBase.Config):
-        '''EXTEND configuration
-        Args:
-            - model_name_or_path (str): Pre-trained model name or path for mention and entity encoders
-            - add_nil_token (bool): Whether to add a special token for NIL entity
-            - nil_token (str): Special token for NIL entity
-            - max_context_length (int): Maximum sequence length for mention context
-            - pooling (str): Pooling method for obtaining fixed-size representations ('cls' or 'mean')
-            - batch_size (int): Batch size for encoding mentions and entities
+        '''
+        Attributes:
+            model_name_or_path: The base Longformer, or a trained reranker.
+            ent_start_token: The token added before the mention in its context.
+            ent_end_token: The token added after the mention in its context.
+            nil_token: The name the NIL entity is given among the candidates.
+            max_context_length: The tokens of the context of a mention, cut around it.
+            context_window_chars: The characters of the text around a mention kept
+                before tokenizing.
+            candidate_separator: The text between the names of the candidates.
+            attention_window: The local attention window of the Longformer.
+            modify_global_attention: Where the Longformer attends globally: ``1`` for the
+                first token and the boundaries of each candidate, ``2`` for every token
+                before the first candidate.
+            mode: How a candidate's span is scored from the start and end probabilities:
+                ``"max-prod"`` (their product), ``"max-start"``, ``"max-end"`` or
+                ``"max"`` (the larger of the two).
         '''
         model_name_or_path: str = "allenai/longformer-large-4096"
         ent_start_token: str = "[START_ENT]"

@@ -1,7 +1,7 @@
 import json
 import logging
 import os
-from argparse import ArgumentParser, Namespace
+from argparse import SUPPRESS, ArgumentParser, Namespace
 
 import torch
 from datasets import load_dataset
@@ -25,6 +25,11 @@ logger = logging.getLogger(__name__)
 device = torch.device('cuda') if torch.cuda.is_available() else 'cpu'
 
 def evaluate(args: Namespace) -> None:
+    if getattr(args, "test_batch_size", None) is not None:
+        logger.warning(
+            "--test_batch_size has no effect, as the pipeline is evaluated one text at a time, "
+            "and will be removed in the next version."
+        )
     dictionary = load_dictionary(args.dictionary_id_or_path, cache_dir=args.cache_dir)
     dataset_id = args.dataset_id if args.dataset_id else "json"
     if dataset_id != "json":
@@ -83,29 +88,34 @@ def evaluate(args: Namespace) -> None:
         }, metrics)
 
 
-def cli_main() -> None:
-    parser = ArgumentParser()
-    parser.add_argument('--reranker_id', type=str, default=None, help='Name of the model to use.')
-    parser.add_argument('--reranker_model_name_or_path', type=str, default=None, help='Name of the model to use.')
-    parser.add_argument('--reranker_config', type=str, default=None, help='YAML-based reranker config file.')
-    parser.add_argument('--retriever_id', type=str, required=True, help='Name of the retriever model to use.')
-    parser.add_argument('--retriever_model_name_or_path', type=str, default=None, help='Name of the retriever model to use.')
-    parser.add_argument('--retriever_index_dir', type=str, default=None, help='Path to the retriever index directory.')
-    parser.add_argument('--retriever_config', type=str, default=None, help='YAML-based retriever config file.')
+def build_parser() -> ArgumentParser:
+    parser = ArgumentParser(prog='entitylinkings-eval-pipeline', description='Evaluate entity linking end to end: mentions found by spaCy, then linked by a retriever and, optionally, a reranker.')
+    parser.add_argument('--reranker_id', type=str, default=None, help='Id of the reranker, e.g. fevry (see get_reranker_ids()). Without it, the top candidate of the retriever is taken.')
+    parser.add_argument('--reranker_model_name_or_path', type=str, default=None, help='The trained reranker: its directory, or its repository on the Hub. Otherwise model_name_or_path of --reranker_config.')
+    parser.add_argument('--reranker_config', type=str, default=None, help="YAML file with the reranker's config under its id (see entitylinkings-gen-config). A trained reranker is loaded with the config saved with it, and takes none.")
+    parser.add_argument('--retriever_id', type=str, required=True, help='Id of the retriever, e.g. e5bm25 (see get_retriever_ids()).')
+    parser.add_argument('--retriever_model_name_or_path', type=str, default=None, help='The trained retriever: its directory, or its repository on the Hub. Otherwise model_name_or_path of --retriever_config (for Prior, its mention counts).')
+    parser.add_argument('--retriever_index_dir', type=str, default=None, help='Directory of the index saved by entitylinkings-build-index. Without it, the index is built in memory when it is first needed.')
+    parser.add_argument('--retriever_config', type=str, default=None, help="YAML file with the retriever's config under its id (see entitylinkings-gen-config). A trained retriever is loaded with the config saved with it, and takes none.")
     parser.add_argument('--indexer_config', type=str, default=None,
-                        help='YAML-based config of how the index is built and searched, shared by all retrievers and not saved with a trained one.')
+                        help='YAML file with how the index is built and searched, under an indexer: key and shared by all retrievers. Not saved with a trained retriever.')
     parser.add_argument('--attn_implementation', type=str, default=None,
                         help='Attention implementation the retriever encoders are loaded with, e.g. kernels-community/flash-attn2. Not saved with a trained retriever.')
-    parser.add_argument('--dictionary_id_or_path', '-d', type=str, default=None, help='Path to the entity dictionary file.')
-    parser.add_argument('--dataset_id', '-D', type=str, default=None, help='Name of the dataset to use.')
-    parser.add_argument('--test_file', type=str, default=None, help='Path to the dataset file.')
-    parser.add_argument('--num_candidates', type=int, default=5, help='Number of candidate entities to consider during evaluation.')
-    parser.add_argument('--test_batch_size', type=int, default=32, help='Batch size for evaluation.')
-    parser.add_argument('--remove_nil', action='store_true', default=False, help='Whether to remove nil entities from the dataset.')
-    parser.add_argument('--output_dir', type=str, default=None, help='Path to the output directory.')
-    parser.add_argument("--cache_dir", type=str, default=None, help='Path to the cache directory.')
-    parser.add_argument('--wandb', action='store_true', default=False, help='Whether to log the results to W&B (configured with WANDB_PROJECT, WANDB_NAME, etc.).')
-    args = parser.parse_args()
+    parser.add_argument('--dictionary_id_or_path', '-d', type=str, default=None, help='Entity dictionary: a JSON Lines file, or the id of a public dictionary such as zelda.')
+    parser.add_argument('--dataset_id', '-D', type=str, default=None, help='Id of a public dataset, such as zelda, in place of the dataset files.')
+    parser.add_argument('--test_file', type=str, default=None, help='Test dataset, a JSON Lines file.')
+    parser.add_argument('--num_candidates', type=int, default=5, help='Candidates per mention, from the retriever, for the reranker to rank. Without a reranker, the top one is taken.')
+    # Never used, and to be removed in the next version: hidden, and warned about if given
+    parser.add_argument('--test_batch_size', type=int, default=None, help=SUPPRESS)
+    parser.add_argument('--remove_nil', action='store_true', default=False, help='Leave out the NIL labels, and the gold labels missing from the dictionary (which count as NIL), and the mentions left with none.')
+    parser.add_argument('--output_dir', type=str, default=None, help='Directory to write eval_results.json to. Without it, the results are only logged.')
+    parser.add_argument("--cache_dir", type=str, default=None, help='Directory to cache the downloaded datasets and dictionaries in.')
+    parser.add_argument('--wandb', action='store_true', default=False, help='Log the results to W&B, configured with WANDB_PROJECT, WANDB_NAME, etc.')
+    return parser
+
+
+def cli_main() -> None:
+    args = build_parser().parse_args()
     evaluate(args)
 
 if __name__ == "__main__":

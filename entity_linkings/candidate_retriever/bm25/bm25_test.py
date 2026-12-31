@@ -1,5 +1,7 @@
+import json
 import tempfile
 from importlib.resources import files
+from pathlib import Path
 from typing import Literal
 
 import pytest
@@ -100,3 +102,29 @@ class TestBM25LabelsMissingFromTheDictionary:
     def test_nil_is_not_a_negative_of_itself(self) -> None:
         model = BM25(dictionary=dictionary)
         assert dictionary.nil_id not in model.retrieve_candidates(self.query, top_k=3, only_negative=True)[0]
+
+
+@pytest.mark.retriever_bm25
+class TestBM25EntitiesWithoutADescription:
+    '''With query_type_for_candidate "description", an entity with none goes by its name.'''
+
+    @pytest.fixture
+    def model(self, tmp_path: Path) -> BM25:
+        path = tmp_path / "dictionary.jsonl"
+        path.write_text("\n".join(json.dumps(e) for e in [
+            {"id": "1", "name": "NAIST"},
+            {"id": "2", "name": "Ikoma", "description": "Ikoma is a city in Nara."},
+        ]) + "\n")
+        return BM25(dictionary=load_dictionary(str(path)), config=BM25.Config(query_type_for_candidate="description"))
+
+    query = Dataset.from_list([{"id": "q", "text": "NAIST is in Ikoma.", "entities": [
+        {"start": 0, "end": 5, "label": ["1"]},
+    ]}])
+
+    def test_is_not_indexed_as_none(self, model: BM25) -> None:
+        # "NAIST: None" in the index matched any text saying "None"
+        assert model.predict("None of them.", spans=[(0, 4)], top_k=1)[0][0].id != "1"
+
+    def test_is_searched_for_by_its_name(self, model: BM25) -> None:
+        assert model.retrieve_candidates(self.query, top_k=1)[0] == ["1"]
+        assert model.evaluate(self.query)["recall@1"] == 1.0

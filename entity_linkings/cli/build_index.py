@@ -30,20 +30,24 @@ def build_index(args: Namespace) -> None:
     indexer.save_index(args.output_dir, ensure_ascii=False)
 
 
-def cli_main() -> None:
-    parser = ArgumentParser()
-    parser.add_argument('--retriever_id', type=str, required=True, help='Name of the retriever model to use.')
-    parser.add_argument('--retriever_model_name_or_path', type=str, default=None, help='Name of the model to use.')
-    parser.add_argument('--retriever_config', type=str, default=None, help='YAML-based config file.')
+def build_parser() -> ArgumentParser:
+    parser = ArgumentParser(prog='entitylinkings-build-index', description='Build the index of a retriever over an entity dictionary, and save it.')
+    parser.add_argument('--retriever_id', type=str, required=True, help='Id of the retriever, e.g. e5bm25 (see get_retriever_ids()).')
+    parser.add_argument('--retriever_model_name_or_path', type=str, default=None, help='The trained retriever: its directory, or its repository on the Hub. Otherwise model_name_or_path of --retriever_config (for Prior, its mention counts).')
+    parser.add_argument('--retriever_config', type=str, default=None, help="YAML file with the retriever's config under its id (see entitylinkings-gen-config). A trained retriever is loaded with the config saved with it, and takes none.")
     parser.add_argument('--indexer_config', type=str, default=None,
-                        help='YAML-based config of how the index is built and searched, shared by all retrievers and not saved with a trained one.')
+                        help='YAML file with how the index is built and searched, under an indexer: key and shared by all retrievers. Not saved with a trained retriever.')
     parser.add_argument('--attn_implementation', type=str, default=None,
                         help='Attention implementation the retriever encoders are loaded with, e.g. kernels-community/flash-attn2. Not saved with a trained retriever.')
-    parser.add_argument('--dictionary_id_or_path', type=str, default=None, help='Path to the entity dictionary file.')
-    parser.add_argument('--output_dir', type=str, required=True, help='Path to the output directory.')
-    parser.add_argument("--cache_dir", type=str, default=None, help='Path to the cache directory.')
-    parser.add_argument('--overwrite', action='store_true', default=False, help='Whether to rebuild the index even if the output directory is not empty.')
-    args = parser.parse_args()
+    parser.add_argument('--dictionary_id_or_path', type=str, default=None, help='Entity dictionary: a JSON Lines file, or the id of a public dictionary such as zelda.')
+    parser.add_argument('--output_dir', type=str, required=True, help='Directory to save the index to. It has to be empty, unless --overwrite is given.')
+    parser.add_argument("--cache_dir", type=str, default=None, help='Directory to cache the downloaded datasets and dictionaries in.')
+    parser.add_argument('--overwrite', action='store_true', default=False, help='Rebuild the index even if --output_dir is not empty.')
+    return parser
+
+
+def cli_main() -> None:
+    args = build_parser().parse_args()
     build_index(args)
 
 if __name__ == "__main__":

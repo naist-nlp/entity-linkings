@@ -125,10 +125,14 @@ def generate_config(output_dir: str) -> None:
     )
 
 
+def build_parser() -> ArgumentParser:
+    parser = ArgumentParser(prog='entitylinkings-gen-config', description='Write the config files of every model, the indexer config and the training arguments, with their default values.')
+    parser.add_argument("--output_dir", "-o", type=str, default="configs", help='Directory to write the config files to.')
+    return parser
+
+
 def cli_main() -> None:
-    parser = ArgumentParser()
-    parser.add_argument("--output_dir", "-o", type=str, default="configs", help="Output directory for the generated config files.")
-    args = parser.parse_args()
+    args = build_parser().parse_args()
     generate_config(args.output_dir)
 
 

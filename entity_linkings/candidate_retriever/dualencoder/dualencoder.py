@@ -47,29 +47,38 @@ def compute_metrics(p: EvalPrediction) -> dict[str, Any]:
 
 
 class DUALENCODER(RetrieverBase):
-    '''
-    Span-level Entity Retrieval with Dual-BERT Encoder
+    '''The bi-encoder of BLINK (Wu et al., 2020): a mention encoder and an entity encoder.
+
+    A mention is encoded in its context, marked with ``ent_start_token`` and
+    ``ent_end_token``, and an entity as its name and description, joined by
+    ``entity_token``. The candidates of a mention are the entities nearest to it, searched
+    for in a faiss index of the dictionary, configured with ``FaissIndexer.Config``.
     '''
 
     @dataclass
     class Config(RetrieverBase.Config):
-        '''Retrieval configuration
-        Args:
-            - model_name_or_path (str): Pre-trained model name or path for mention and entity encoders
-            - ent_start_token (str): Special token to indicate the start of entity mention
-            - ent_end_token (str): Special token to indicate the end of entity mention
-            - entity_token (str): Special token to indicate the entity
-            - nil_token (str): Special token for NIL entity
-            - nil_description (str): Description of the NIL entity
-            - max_context_length (int): Maximum sequence length for mention context
-            - max_candidate_length (int): Maximum sequence length for entity context
-            - pooling (str): Pooling method for obtaining fixed-size representations
-            - metric (str): Similarity metric for retrieval ('inner_product', 'cosine', 'euclidean')
-            - num_hard_negatives (int): Number of hard negatives to sample during training
-            - temperature (float): Temperature for scaling similarity scores
-            - inbatch_negatives (bool): Compare a mention in training with the golds and the
-              hard negatives of the other mentions of the batch as well. Off, it is compared
-              with its own hard negatives only, which needs num_hard_negatives > 0.
+        '''
+        Attributes:
+            model_name_or_path: The base model both encoders start from, or a trained
+                retriever.
+            ent_start_token: The token added before the mention in its context.
+            ent_end_token: The token added after the mention in its context.
+            entity_token: The token between the name and the description of an entity.
+            nil_token: The name the NIL entity is encoded with.
+            nil_description: The description the NIL entity is encoded with.
+            max_context_length: The tokens of the context of a mention, cut around it.
+            max_candidate_length: The tokens of an entity.
+            pooling: How a text becomes a vector: ``"first"`` (the first token),
+                ``"mean"``, ``"last"``, or ``"concat"`` (the first and the last).
+            distance: How near a mention is to an entity: ``"inner_product"``,
+                ``"cosine"`` or ``"euclidean"``.
+            temperature: The scores are divided by it in the training loss.
+            context_window_chars: The characters of the text around a mention kept
+                before tokenizing.
+            inbatch_negatives: Compare a mention in training with the golds and the
+                hard negatives of the other mentions of the batch as well. Off, it is
+                compared with its own hard negatives only, which needs
+                ``num_hard_negatives`` > 0.
         '''
         model_name_or_path: str = "google-bert/bert-base-uncased"
         ent_start_token: str = "[START_ENT]"

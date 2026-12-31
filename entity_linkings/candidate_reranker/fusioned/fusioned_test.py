@@ -1,5 +1,7 @@
+import json
 import tempfile
 from importlib.resources import files
+from pathlib import Path
 
 import pytest
 from datasets import load_dataset
@@ -40,16 +42,38 @@ class TestFUSIONED:
         assert model.config.num_beams == 3
         assert model.config.max_new_tokens == 200
         assert model.config.min_length == 1
-        assert model.config.document_token == "<extra_id_0>"
-        assert model.config.passage_token == "<extra_id_1>"
         assert model.config.title_token == "<extra_id_2>"
-        assert model.config.description_token == "<extra_id_3>"
         assert model.config.entity_token == "<extra_id_4>"
-        assert model.config.mention_token == "<extra_id_5>"
         assert model.config.ent_start_token == "<extra_id_6>"
         assert model.config.ent_end_token == "<extra_id_7>"
         for d in model.dictionary:
             assert "encoding" in d
+
+    def test_load_config_ignores_the_removed_fields(self, caplog: pytest.LogCaptureFixture) -> None:
+        # As a YAML written by entitylinkings-gen-config before 0.5.0 gives them
+        removed = {
+            "document_token": "<extra_id_0>", "passage_token": "<extra_id_1>",
+            "description_token": "<extra_id_3>", "mention_token": "<extra_id_5>",
+        }
+        with caplog.at_level("WARNING"):
+            config = FUSIONED.load_config(MODELS[0], model={**removed, "num_beams": 5})
+        assert config.num_beams == 5
+        assert not set(removed) & set(vars(config))
+        assert "description_token" in caplog.text and "no longer has" in caplog.text
+
+    def test_load_config_of_a_saved_model_with_the_removed_fields(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        # As one saved by 0.4.x holds them in its reranker_config.json
+        model = FUSIONED(retriever=retriever, config=FUSIONED.Config(model_name_or_path=MODELS[0]))
+        model.save_pretrained(str(tmp_path))
+        config_path = tmp_path / FUSIONED.CONFIG_NAME
+        saved = json.loads(config_path.read_text())
+        config_path.write_text(json.dumps({**saved, "document_token": "<extra_id_0>", "mention_token": "<extra_id_5>"}))
+        with caplog.at_level("WARNING"):
+            loaded = FUSIONED.from_pretrained(str(tmp_path), retriever)
+        assert loaded.config.entity_token == "<extra_id_4>"
+        assert "document_token" in caplog.text
 
     @pytest.mark.parametrize("use_checkpoint", [True, False])
     def test_train(self, use_checkpoint: bool) -> None:

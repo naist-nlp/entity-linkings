@@ -15,8 +15,14 @@ logger = logging.getLogger(__name__)
 
 
 class PRIOR(RetrieverBase):
-    '''
-    Prior probability model for entity disambiguation
+    '''The entities a mention most often links to, from counts of mentions and their entities. Not trained.
+
+    ``model_name_or_path`` of the Config is a JSON file of the counts, which maps a
+    mention to the names of its entities and their counts, e.g.
+    ``{"Apple": {"Apple": 12, "Apple River (Illinois)": 1}}``. The names are matched to
+    the dictionary's with their spaces as underscores. A mention with no count is looked
+    up lower cased without spaces, then without anything but letters and digits. The
+    candidates are ranked by their counts, and filled up with entities at random.
     '''
     @dataclass
     class Config(RetrieverBase.Config): ...

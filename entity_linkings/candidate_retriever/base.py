@@ -9,7 +9,7 @@ from transformers.trainer_utils import TrainOutput
 
 from entity_linkings.data_utils import EntityDictionary
 from entity_linkings.trainer import TrainingArguments
-from entity_linkings.utils import BaseSystemOutput, SavedConfigMixin
+from entity_linkings.utils import BaseSystemOutput, SavedModelMixin
 
 logger = logging.getLogger(__name__)
 
@@ -27,8 +27,9 @@ class IndexerBase(abc.ABC):
         retriever, and the same model can be indexed one way on one machine and another
         way on the next. Each indexer extends it with the settings it has.
 
-        Args:
-            - search_batch_size (int): Queries per search in retrieve_candidates when the caller passes no batch_size
+        Attributes:
+            search_batch_size: Queries per search in retrieve_candidates when the caller
+                passes no batch_size.
         '''
         search_batch_size: int = 32
 
@@ -84,13 +85,31 @@ class IndexerBase(abc.ABC):
         return [shared for _ in range(num_queries)]
 
 
-class RetrieverBase(SavedConfigMixin, abc.ABC):
-    '''
-    Base class for entity retrieval models
+class RetrieverBase(SavedModelMixin, abc.ABC):
+    '''The base class of the retrievers, which search the dictionary for the candidates of a mention.
+
+    A retriever is made with a dictionary and its ``Config``, or loaded with
+    from_pretrained. Its index of the dictionary is built when it is first needed, or
+    loaded from ``index_path``.
+
+    Args:
+        dictionary: The entities to retrieve.
+        config: What the model is and is trained to do. Saved with a trained retriever.
+        index_path: The directory of an index saved by its indexer (see
+            ``entitylinkings-build-index``), to load rather than build.
+        indexer_config: How the index is built and searched, an ``IndexerConfig``. Not
+            saved with the retriever.
+        attn_implementation: Attention implementation the encoders are loaded with, e.g.
+            ``"kernels-community/flash-attn2"``. Not saved with the retriever.
     '''
     @dataclass
     class Config:
-        '''What the model is and is trained to do. Saved with it by save_pretrained.'''
+        '''What the model is and is trained to do. Saved with it by save_pretrained.
+
+        Attributes:
+            model_name_or_path: The model: a base model to train from, a trained
+                retriever's directory, or its repository on the Hub.
+        '''
         model_name_or_path: Optional[str] = None
 
         def to_dict(self) -> dict[str, Any]:
@@ -112,24 +131,29 @@ class RetrieverBase(SavedConfigMixin, abc.ABC):
             attn_implementation: Optional[str] = None,
         ) -> None:
         '''
-        Args:
-            index_path: Part of the signature the CLIs call through get_retrievers, which
-                hands back a type[RetrieverBase]. Each subclass decides what to do with it.
-            indexer_config: How the index is built and searched, an IndexerConfig.
-            attn_implementation: Attention implementation the encoders are loaded with, e.g.
-                "flash_attention_2" (needs flash-attn) or "kernels-community/flash-attn2"
-                (needs kernels). Both need fp16 or bf16 on a GPU. None leaves it to
-                transformers (SDPA). Which ones work depends on the machine, so it is not
-                saved with the model. Retrievers with no encoder ignore it.
+        index_path is part of the signature the CLIs call through get_retrievers, which
+        hands back a type[RetrieverBase]. Each subclass decides what to do with it.
+
+        attn_implementation can be "flash_attention_2" (needs flash-attn) or
+        "kernels-community/flash-attn2" (needs kernels), and both need fp16 or bf16 on a
+        GPU. None leaves it to transformers (SDPA). Which ones work depends on the
+        machine, so it is not saved with the model. Retrievers with no encoder ignore it.
         '''
         self.dictionary = dictionary
-        self.config = config if config is not None else self.Config()
+        self.config = self.with_local_model(config if config is not None else self.Config())
         self.indexer_config = indexer_config if indexer_config is not None else self.IndexerConfig()
         self.attn_implementation = attn_implementation
 
     @classmethod
     def make_indexer_config(cls, values: Optional[dict[str, Any]] = None) -> IndexerBase.Config:
         '''IndexerConfig from the indexer config shared by every retriever.
+
+        Args:
+            values: The fields of the indexer config, as under the ``indexer:`` key of
+                ``indexer.yaml``.
+
+        Raises:
+            TypeError: If no indexer has one of the fields.
 
         The shared config may hold settings of other indexers (index_batch_size given to
         BM25, say), which are skipped. A key that no indexer has is an error, as it is
@@ -151,7 +175,20 @@ class RetrieverBase(SavedConfigMixin, abc.ABC):
             indexer_config: Optional[IndexerBase.Config] = None,
             attn_implementation: Optional[str] = None,
         ) -> "RetrieverBase":
-        '''The retriever saved by save_pretrained at model_name_or_path.'''
+        '''The retriever saved by save_pretrained or push_to_hub, with the config saved with it.
+
+        Args:
+            model_name_or_path: Its directory, or its repository on the Hub.
+            dictionary: The entities to retrieve: the dictionary it was trained with, or
+                another one for a retriever that encodes the entities' text.
+            index_path: The directory of an index saved by its indexer, to load rather
+                than build.
+            indexer_config: How the index is built and searched.
+            attn_implementation: Attention implementation the encoders are loaded with.
+
+        Returns:
+            The retriever.
+        '''
         return cls(
             dictionary,
             config=cls.load_config(model_name_or_path),
@@ -169,18 +206,66 @@ class RetrieverBase(SavedConfigMixin, abc.ABC):
         raise NotImplementedError(f"{type(self).__name__} cannot be saved with save_pretrained.")
 
     def create_indexer(self, index_path: str | None = None) -> IndexerBase:
+        '''The index of the dictionary, loaded from index_path, or built if it is None.'''
         raise NotImplementedError
 
     def train(self, train_dataset: Dataset, eval_dataset: Optional[Dataset] = None, num_hard_negatives: int = 0, training_args: Optional[TrainingArguments] = None) -> TrainOutput:
+        '''Train the retriever, and save it with its config to ``training_args.output_dir``.
+
+        Args:
+            train_dataset: The mentions to train on, in the format of a custom dataset.
+            eval_dataset: The mentions to validate on.
+            num_hard_negatives: Hard negatives per mention, searched for in the index
+                before training (built from the model trained from, unless it was loaded).
+                0 uses the in-batch negatives only.
+            training_args: The training arguments.
+
+        Returns:
+            What the Trainer returns.
+
+        Raises:
+            NotImplementedError: For a retriever that is not trained (BM25, Prior).
+        '''
         raise NotImplementedError
 
     def evaluate(self, dataset: Dataset, **args: int) -> dict[str, float]:
+        '''How well the gold entities of the mentions of dataset are retrieved from the whole dictionary.
+
+        Args:
+            dataset: The mentions, in the format of a custom dataset.
+            batch_size: Mentions per search.
+
+        Returns:
+            ``recall@1``, ``recall@10``, ``recall@50``, ``recall@100`` and ``mrr@100``.
+        '''
         raise NotImplementedError
 
     def predict(self, sentence: str, spans: Optional[list[tuple[int, int]]] = None, top_k: int = 5) -> list[list[BaseSystemOutput]]:
+        '''The candidates of the mentions of sentence.
+
+        Args:
+            sentence: The text.
+            spans: The mentions, as (start, end) character offsets.
+            top_k: Candidates per mention.
+
+        Returns:
+            The top_k candidates of each mention, in the order of spans, the best first.
+        '''
         raise NotImplementedError
 
     def retrieve_candidates(self, dataset: Dataset, top_k: int = 5, only_negative: bool = False, batch_size: Optional[int] = None, **args: int) -> list[list[str]]:
+        '''The ids of the candidates of each mention of dataset, as a reranker is trained and evaluated with.
+
+        Args:
+            dataset: The mentions, in the format of a custom dataset.
+            top_k: Candidates per mention.
+            only_negative: Leave the gold entities out, as hard negatives.
+            batch_size: Mentions per search. ``search_batch_size`` of the indexer config
+                if None.
+
+        Returns:
+            The ids, the best first, one list per mention in the order of the dataset.
+        '''
         raise NotImplementedError
 
 
