@@ -72,6 +72,29 @@ class TestSpanClassifier:
             )
             assert logits.size() == (2, 3)
 
+    @pytest.mark.parametrize("model_name", MODELS)
+    def test_gradient_checkpointing(self, model_name: str) -> None:
+        encoder = SpanClassifier(model_name_or_path=model_name, num_entities=10)
+        assert not encoder.is_gradient_checkpointing
+        encoder.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})
+        assert encoder.is_gradient_checkpointing
+
+        encoder.train()
+        input_ids, attention_mask, start_positions, end_positions, labels, candidates = mock_input()
+        loss, _ = encoder(
+            input_ids=input_ids,
+            attention_mask=attention_mask,
+            start_positions=start_positions,
+            end_positions=end_positions,
+            labels=labels,
+            candidates_ids=candidates
+        )
+        loss.backward()
+        assert any(p.grad is not None for p in encoder.encoder.parameters())
+
+        encoder.gradient_checkpointing_disable()
+        assert not encoder.is_gradient_checkpointing
+
     def test_save_and_load_model(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             encoder = SpanClassifier(model_name_or_path=MODELS[0], num_entities=20)

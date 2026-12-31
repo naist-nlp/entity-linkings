@@ -1,3 +1,4 @@
+import os
 from dataclasses import dataclass
 from typing import Optional
 
@@ -15,6 +16,7 @@ from transformers.trainer_utils import TrainOutput
 
 from entity_linkings.trainer import EntityLinkingTrainer, TrainingArguments
 from entity_linkings.utils import BaseSystemOutput, calculate_top1_accuracy
+from entity_linkings.utils.modeling import from_pretrained
 
 from ..base import RerankerBase, RetrieverBase
 from .collator import CollatorForExtend
@@ -55,7 +57,7 @@ class EXTEND(RerankerBase):
             self.config.model_name_or_path,
             attention_window=self.config.attention_window
         )
-        self.model = LongformerForQuestionAnswering.from_pretrained(self.config.model_name_or_path, config=model_config)
+        self.model = from_pretrained(LongformerForQuestionAnswering, self.config.model_name_or_path, config=model_config)
         special_tokens = [self.config.ent_start_token, self.config.ent_end_token, self.config.nil_token]
         self.tokenizer.add_special_tokens({"additional_special_tokens": special_tokens})
         if self.model.config.vocab_size != len(self.tokenizer):
@@ -66,8 +68,15 @@ class EXTEND(RerankerBase):
             ent_start_token=self.config.ent_start_token,
             ent_end_token=self.config.ent_end_token,
             candidate_separator=self.config.candidate_separator,
+            nil_name=self.config.nil_token,
             max_context_length=self.config.max_context_length,
         )
+
+    def save_pretrained(self, save_directory: str) -> None:
+        os.makedirs(save_directory, exist_ok=True)
+        self.model.save_pretrained(save_directory)
+        self.tokenizer.save_pretrained(save_directory)
+        self.save_config(save_directory)
 
     def train(
             self,
@@ -80,21 +89,12 @@ class EXTEND(RerankerBase):
             training_args = TrainingArguments()
         set_seed(training_args.seed)
 
-        train_candidates = self.retriever.retrieve_candidates(
-            train_dataset,
-            only_negative=True,
-            top_k=num_candidates,
-            batch_size=training_args.per_device_eval_batch_size,
+        train_candidates, eval_candidates = self.retrieve_training_candidates(
+            train_dataset, eval_dataset, num_candidates, training_args
         )
 
         train_dataset = self.preprocessor.dataset_preprocess(train_dataset, train_candidates, train=True)
         if eval_dataset is not None:
-            eval_candidates = self.retriever.retrieve_candidates(
-                eval_dataset,
-                only_negative=True,
-                top_k=num_candidates,
-                batch_size=training_args.per_device_eval_batch_size,
-            )
             eval_dataset = self.preprocessor.dataset_preprocess(eval_dataset, eval_candidates, train=True)
 
         trainer = EntityLinkingTrainer(
@@ -113,9 +113,9 @@ class EXTEND(RerankerBase):
             checkpoint = training_args.resume_from_checkpoint
         results = trainer.train(resume_from_checkpoint=checkpoint)
         trainer.log_metrics("train", results.metrics)
-        if training_args.output_dir is not None:
-            self.model.save_pretrained(training_args.output_dir)
-            self.tokenizer.save_pretrained(training_args.output_dir)
+        # Under torchrun every process gets here; only the main one writes the files
+        if training_args.output_dir is not None and trainer.is_world_process_zero():
+            self.save_pretrained(training_args.output_dir)
             trainer.save_state()
             trainer.save_metrics("train", results.metrics)
         return results
@@ -123,7 +123,7 @@ class EXTEND(RerankerBase):
     @torch.no_grad()
     def evaluate(self, dataset: Dataset, num_candidates: int = 30, batch_size: int = 32, **args: int) -> dict[str, float]:
         candidates = self.retriever.retrieve_candidates(
-            dataset, only_negative=False, top_k=num_candidates, batch_size=batch_size,
+            dataset, only_negative=False, top_k=num_candidates,
         )
 
         device = torch.device("cuda" if torch.cuda.is_available() else "cpu")

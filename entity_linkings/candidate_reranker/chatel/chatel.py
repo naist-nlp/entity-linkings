@@ -64,7 +64,7 @@ class CHATEL(RerankerBase):
     @torch.no_grad()
     def evaluate(self, dataset: Dataset, num_candidates: int = 30, batch_size: int = 32, **args: int) -> dict[str, float]:
         candidates = self.retriever.retrieve_candidates(
-            dataset, only_negative=False, top_k=num_candidates, batch_size=batch_size,
+            dataset, only_negative=False, top_k=num_candidates,
         )
 
         first_prompts = []

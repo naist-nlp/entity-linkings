@@ -54,8 +54,8 @@ class TestFaissIndexer:
             model=model,
             tokenizer=tokenizer,
             dictionary=processed_dictionary,
-            use_hnsw=use_hnsw,
             metric=metric,
+            config=FaissIndexer.Config(use_hnsw=use_hnsw),
         )
         indexer._initialize()
         if use_hnsw:
@@ -82,13 +82,44 @@ class TestFaissIndexer:
         assert isinstance(indexer.meta_ids_to_keys, dict)
         assert len(indexer.meta_ids_to_keys) == indexer.index.ntotal == len(dictionary)
 
+    def test_build_index_refuses_a_missing_index_under_torchrun(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        indexer = FaissIndexer(model=model, tokenizer=tokenizer, dictionary=processed_dictionary)
+        with tempfile.TemporaryDirectory() as tmpdir:
+            monkeypatch.setenv("WORLD_SIZE", "2")
+            with pytest.raises(FileNotFoundError, match="torchrun"):
+                indexer.build_index(index_path=tmpdir)
+            # An index that is there is still loaded under torchrun
+            monkeypatch.setenv("WORLD_SIZE", "1")
+            indexer.build_index(index_path=None)
+            indexer.save_index(tmpdir)
+            monkeypatch.setenv("WORLD_SIZE", "2")
+            indexer.build_index(index_path=tmpdir)
+            assert indexer.index.ntotal == len(dictionary)
+
+    def test_build_index_under_torchrun_only_on_the_main_process(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        indexer = FaissIndexer(model=model, tokenizer=tokenizer, dictionary=processed_dictionary)
+        monkeypatch.setenv("WORLD_SIZE", "2")
+        monkeypatch.setenv("RANK", "1")
+        with pytest.raises(RuntimeError, match="only the main process"):
+            indexer.build_index(index_path=None)
+        monkeypatch.setenv("RANK", "0")
+        indexer.build_index(index_path=None)
+        assert indexer.index.ntotal == len(dictionary)
+
+    def test_build_index_builds_a_missing_index_in_a_single_process(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.delenv("WORLD_SIZE", raising=False)
+        indexer = FaissIndexer(model=model, tokenizer=tokenizer, dictionary=processed_dictionary)
+        with tempfile.TemporaryDirectory() as tmpdir:
+            indexer.build_index(index_path=tmpdir)
+        assert indexer.index.ntotal == len(dictionary)
+
     @pytest.mark.parametrize("top_k", [0, 2, 5, 10])
     def test_search_knn(self, top_k: int) -> None:
         indexer = FaissIndexer(
             model=model,
             tokenizer=tokenizer,
             dictionary=processed_dictionary,
-            batch_size=2,
+            config=FaissIndexer.Config(index_batch_size=2),
         )
         indexer.build_index()
         for data in dataset:
@@ -165,6 +196,57 @@ class TestFaissIndexer:
             assert indexer.meta_ids_to_keys == loaded_indexer.meta_ids_to_keys
             assert indexer.dictionary.id_to_index == loaded_indexer.dictionary.id_to_index
 
+    def test_initialize_sets_hnsw_parameters(self) -> None:
+        indexer = FaissIndexer(
+            model=model,
+            tokenizer=tokenizer,
+            dictionary=processed_dictionary,
+            config=FaissIndexer.Config(use_hnsw=True, n_hubs=16, ef_construction=64, ef_search=48),
+        )
+        indexer._initialize()
+        assert indexer.index.hnsw.nb_neighbors(1) == 16
+        assert indexer.index.hnsw.efConstruction == 64
+        assert indexer.index.hnsw.efSearch == 48
+
+    def test_search_knn_with_hnsw_widens_the_search_to_k(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        indexer = FaissIndexer(
+            model=model,
+            tokenizer=tokenizer,
+            dictionary=processed_dictionary,
+            config=FaissIndexer.Config(use_hnsw=True, ef_search=1),
+        )
+        indexer.build_index()
+        breadths = []
+        search = indexer.index.search
+
+        def _search(x, k, params=None):  # type: ignore[no-untyped-def]
+            breadths.append(params.efSearch)
+            return search(x, k, params=params)
+
+        monkeypatch.setattr(indexer.index, "search", _search)
+        _, indices = indexer.search_knn(["Steve Jobs"], top_k=len(dictionary))
+        assert breadths == [len(dictionary)]
+        assert len(indices[0]) == len(dictionary)
+
+    def test_load_applies_the_current_ef_search(self) -> None:
+        indexer = FaissIndexer(
+            model=model,
+            tokenizer=tokenizer,
+            dictionary=processed_dictionary,
+            config=FaissIndexer.Config(use_hnsw=True, ef_search=16),
+        )
+        with tempfile.TemporaryDirectory() as tmpdir:
+            indexer.build_index()
+            indexer.save_index(tmpdir)
+            loaded_indexer = FaissIndexer(
+                model=model,
+                tokenizer=tokenizer,
+                dictionary=processed_dictionary,
+                config=FaissIndexer.Config(use_hnsw=True, ef_search=256),
+            )
+            loaded_indexer.build_index(tmpdir)
+        assert isinstance(loaded_indexer.index, IndexHNSWFlat)
+        assert loaded_indexer.index.hnsw.efSearch == 256
     def test_len(self) -> None:
         indexer = FaissIndexer(
             model=model,

@@ -1,20 +1,16 @@
 import logging
-import os
 from argparse import ArgumentParser, Namespace
 
 from datasets import load_dataset
 
 from entity_linkings import get_rerankers, get_retrievers, load_dictionary
 from entity_linkings.trainer import TrainingArguments
-from entity_linkings.utils import read_yaml
+from entity_linkings.utils import INDEXER_CONFIG_SECTION, read_yaml, read_yaml_section
 
 logger = logging.getLogger(__name__)
 
 
 def main(args: Namespace) -> None:
-    if args.gpus is not None:
-        os.environ["CUDA_VISIBLE_DEVICES"] = args.gpus
-
     dictionary = load_dictionary(args.dictionary_id_or_path, cache_dir=args.cache_dir)
     dataset_id = args.dataset_id if args.dataset_id else "json"
     if dataset_id != "json":
@@ -25,18 +21,24 @@ def main(args: Namespace) -> None:
         if args.validation_file:
             data_files["validation"] = args.validation_file
         dataset = load_dataset("json", data_files=data_files, cache_dir=args.cache_dir)
+    from entity_linkings.data_utils import warn_unknown_labels
+    for split in ("train", "validation"):
+        if split in dataset:
+            warn_unknown_labels(dataset[split], dictionary, split)
     if args.remove_nil:
         from entity_linkings.data_utils import filter_nil_entities
         dataset["train"] = filter_nil_entities(dataset["train"], dictionary)
         if "validation" in dataset:
             dataset["validation"] = filter_nil_entities(dataset["validation"], dictionary)
 
-    if args.retriever_config is not None:
-        retriever_config = read_yaml(args.retriever_config).get(args.retriever_id, {})
-    else:
-        retriever_config = {}
-    if args.retriever_model_name_or_path is not None:
-        retriever_config["model_name_or_path"] = args.retriever_model_name_or_path
+    retriever_cls = get_retrievers(args.retriever_id)
+    # A trained retriever brings its config along, so --retriever_config is only for
+    # one that has none, such as a model on the Hub (see RetrieverBase.load_config).
+    retriever_config = retriever_cls.load_config(
+        args.retriever_model_name_or_path,
+        model=read_yaml_section(args.retriever_config, args.retriever_id),
+    )
+    indexer_config = retriever_cls.make_indexer_config(read_yaml_section(args.indexer_config, INDEXER_CONFIG_SECTION))
 
     if args.reranker_config is not None:
         model_config = read_yaml(args.reranker_config).get(args.reranker_id, {})
@@ -61,25 +63,9 @@ def main(args: Namespace) -> None:
         training_args.eval_strategy = 'no'
         training_args.save_strategy = 'no'
 
-    if args.wandb:
-        import wandb
-        wandb.init(
-            project=os.environ.get("WANDB_PROJECT", "entity_linkings"),
-            name=args.reranker_id, tags=["training"]
-        )
-        wandb.log({
-            "retriever_id": args.retriever_id,
-            "reranker_model_name_or_path": args.reranker_model_name_or_path,
-            "retriever_model_name_or_path": args.retriever_model_name_or_path,
-            "dictionary_id_or_path": args.dictionary_id_or_path,
-            "dataset_id": dataset_id,
-            "remove_nil": args.remove_nil,
-            "num_candidates": args.num_candidates,
-        })
-        training_args.report_to = ["wandb"]
-
-    retriever_cls = get_retrievers(args.retriever_id)
-    retriever = retriever_cls(dictionary, config=retriever_cls.Config(**retriever_config), index_path=args.retriever_index_dir)
+    # To log to W&B, set report_to: wandb in the training config. The Trainer then calls
+    # wandb.init() itself, which reads WANDB_PROJECT, WANDB_NAME, etc. from the environment.
+    retriever = retriever_cls(dictionary, config=retriever_config, indexer_config=indexer_config, attn_implementation=args.attn_implementation, index_path=args.retriever_index_dir)
 
     model_cls = get_rerankers(args.reranker_id)
     model = model_cls(retriever, config=model_cls.Config(**model_config))
@@ -97,6 +83,10 @@ def cli_main() -> None:
     parser.add_argument('--retriever_model_name_or_path', type=str, default=None, help='Name of the retriever model to use.')
     parser.add_argument('--retriever_index_dir', type=str, default=None, help='Path to the retriever index directory.')
     parser.add_argument('--retriever_config', type=str, default=None, help='YAML-based retriever config file.')
+    parser.add_argument('--indexer_config', type=str, default=None,
+                        help='YAML-based config of how the index is built and searched, shared by all retrievers and not saved with a trained one.')
+    parser.add_argument('--attn_implementation', type=str, default=None,
+                        help='Attention implementation the retriever encoders are loaded with, e.g. kernels-community/flash-attn2. Not saved with a trained retriever.')
     parser.add_argument('--reranker_id', type=str, required=True, help='Name of the model to use.')
     parser.add_argument('--reranker_model_name_or_path', type=str, default=None, help='Name of the model to use.')
     parser.add_argument('--reranker_config', type=str, default=None, help='YAML-based config file.')
@@ -113,8 +103,6 @@ def cli_main() -> None:
     parser.add_argument('--output_dir', type=str, required=True, help='Path to the output directory.')
     parser.add_argument('--remove_nil', action='store_true', default=False, help='Whether to remove nil entities from the dataset.')
     parser.add_argument('--cache_dir', type=str, default=None, help='Path to the cache directory.')
-    parser.add_argument('--gpus', type=str, default=None, help='Comma-separated list of GPU device IDs to use.')
-    parser.add_argument('--wandb', action='store_true', default=False, help='Whether to use Weights & Biases for logging.')
     args = parser.parse_args()
     main(args)
 

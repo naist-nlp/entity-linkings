@@ -5,7 +5,7 @@ from typing import Optional
 import torch
 import torch.nn as nn
 
-from entity_linkings.utils import ModelConfig, load_model
+from entity_linkings.utils import ModelConfig, load_model, load_weights_into
 
 
 class SpanClassifier(nn.Module):
@@ -30,6 +30,18 @@ class SpanClassifier(nn.Module):
 
     def resize_token_embeddings(self, new_num_tokens: int) -> None:
         self.encoder.resize_token_embeddings(new_num_tokens)
+
+    # Trainer calls these on the model it is given when gradient_checkpointing is set,
+    # so they are passed on to the encoder, which is the one that knows how.
+    def gradient_checkpointing_enable(self, **kwargs) -> None:
+        self.encoder.gradient_checkpointing_enable(**kwargs)
+
+    def gradient_checkpointing_disable(self) -> None:
+        self.encoder.gradient_checkpointing_disable()
+
+    @property
+    def is_gradient_checkpointing(self) -> bool:
+        return self.encoder.is_gradient_checkpointing
 
     def encode(
             self,
@@ -96,15 +108,23 @@ class SpanClassifier(nn.Module):
         model_config = {
             "model_name_or_path": self.config["model_name_or_path"],
             "num_entities": self.config["num_entities"],
+            "projection_dim": self.config["projection_dim"],
         }
         json.dump(model_config, open(os.path.join(save_directory, "model_config.json"), "w"), indent=2)
+
+    def load_weights(self, load_directory: str) -> None:
+        '''Load the weights saved by save_pretrained into this model, as the Trainer does from a checkpoint.'''
+        load_weights_into(self.encoder, load_directory)
+        self.projection.load_state_dict(torch.load(os.path.join(load_directory, "projection.pt"), map_location="cpu"))
+        self.entity_embeddings.load_state_dict(torch.load(os.path.join(load_directory, "embedding.pt"), map_location="cpu"))
+        self.entity_bias.load_state_dict(torch.load(os.path.join(load_directory, "bias.pt"), map_location="cpu"))
 
     @classmethod
     def from_pretrained(cls, load_directory: str) -> "SpanClassifier":
         model_config = json.load(open(os.path.join(load_directory, "model_config.json")))
         model_config["model_name_or_path"] = load_directory
         model = cls(**model_config)
-        model.projection.load_state_dict(torch.load(os.path.join(load_directory, "projection.pt")))
-        model.entity_embeddings.load_state_dict(torch.load(os.path.join(load_directory, "embedding.pt")))
-        model.entity_bias.load_state_dict(torch.load(os.path.join(load_directory, 'bias.pt')))
+        model.projection.load_state_dict(torch.load(os.path.join(load_directory, "projection.pt"), map_location="cpu"))
+        model.entity_embeddings.load_state_dict(torch.load(os.path.join(load_directory, "embedding.pt"), map_location="cpu"))
+        model.entity_bias.load_state_dict(torch.load(os.path.join(load_directory, 'bias.pt'), map_location="cpu"))
         return model

@@ -88,11 +88,34 @@ class Preprocessor:
         self.offset_correction = len(self.prefix_ids)
         self.max_context_length = self.max_context_length - len(self.prefix_ids) - len(self.suffix_ids)
 
-    def process_context(self, text: str, start: int, end: int, candidate_ids: Optional[list[str]] = None, labels: Optional[list[str]] = None) -> BatchEncoding:
+    def _process_context(self, text: str, start: int, end: int) -> str:
         context, new_start, new_end = cut_context_window(text, start, end, self.context_window_chars)
-        marked_text = context[:new_start] + self.ent_start_token + context[new_start:new_end] + self.ent_end_token + context[new_end:]
-        input_ids = self.tokenizer.encode(marked_text, add_special_tokens=False, truncation=False)
+        return context[:new_start] + self.ent_start_token + context[new_start:new_end] + self.ent_end_token + context[new_end:]
 
+    def process_context(self, text: str, start: int, end: int, candidate_ids: Optional[list[str]] = None, labels: Optional[list[str]] = None) -> BatchEncoding:
+        marked_text = self._process_context(text, start, end)
+        input_ids = self.tokenizer.encode(marked_text, add_special_tokens=False, truncation=False)
+        encodings = self._context_encodings(input_ids)
+        if labels is not None:
+            encodings["labels"] = labels
+        if candidate_ids is not None:
+            encodings["candidates"] = candidate_ids
+        return encodings
+
+    def process_contexts(self, contexts: list[tuple[str, int, int]]) -> list[BatchEncoding]:
+        '''process_context of each (text, start, end), tokenized in a single call.
+
+        One call of the tokenizer per mention spends most of the time crossing into it,
+        and keeps its batching across threads unused.
+        '''
+        if not contexts:
+            return []
+        marked_texts = [self._process_context(text, start, end) for text, start, end in contexts]
+        all_input_ids = self.tokenizer(marked_texts, add_special_tokens=False, truncation=False)["input_ids"]
+        return [self._context_encodings(input_ids) for input_ids in all_input_ids]
+
+    def _context_encodings(self, input_ids: list[int]) -> BatchEncoding:
+        '''The encoding of a mention from the ids of its marked context, cut around it.'''
         start_marker_idx = input_ids.index(self.start_marker_id)
         end_marker_idx = input_ids.index(self.end_marker_id)
 
@@ -107,20 +130,28 @@ class Preprocessor:
             "start_positions": final_start,
             "end_positions": final_end,
         })
-        if labels is not None:
-            encodings["labels"] = labels
-        if candidate_ids is not None:
-            encodings["candidates"] = candidate_ids
         return encodings
 
+    def _candidate_text(self, name: str, description: str) -> str:
+        return name + self.entity_token + description
+
     def process_candidate(self, name: str, description: str) -> BatchEncoding:
-        marked_text = name + self.entity_token + description
         encodings = self.tokenizer.encode(
-            marked_text,
+            self._candidate_text(name, description),
             max_length=self.max_candidate_length,
             add_special_tokens=False
         )
         return encodings
+
+    def process_candidates(self, names: list[str], descriptions: list[str]) -> list[Any]:
+        '''process_candidate of each entity, tokenized in a single call.'''
+        marked_texts = [self._candidate_text(name, description) for name, description in zip(names, descriptions)]
+        return self.tokenizer(
+            marked_texts,
+            max_length=self.max_candidate_length,
+            truncation=True,
+            add_special_tokens=False
+        )["input_ids"]
 
     def data_flatten(self, dataset: Dataset) -> Dataset:
         def _preprocess_example(examples: Dataset) -> Iterator[dict]:
@@ -133,9 +164,13 @@ class Preprocessor:
 
     def dataset_preprocess(self, dataset: Dataset, candidates_ids: Optional[list[list[str]]] = None) -> Dataset:
         def _preprocess_example(examples: Dataset) -> Iterator[BatchEncoding]:
-            for i, (text, entity) in enumerate(zip(examples["text"], examples["entity"])):
-                candidate_ids = examples["candidates"][i] if "candidates" in examples else None
-                encodings = self.process_context(text, entity['start'], entity['end'], candidate_ids, entity['label'] if 'label' in entity else None)
+            # The whole batch goes through the tokenizer at once, as process_contexts does
+            contexts = [(text, entity['start'], entity['end']) for text, entity in zip(examples["text"], examples["entity"])]
+            for i, (encodings, entity) in enumerate(zip(self.process_contexts(contexts), examples["entity"])):
+                if 'label' in entity and entity['label'] is not None:
+                    encodings["labels"] = entity['label']
+                if "candidates" in examples and examples["candidates"][i] is not None:
+                    encodings["candidates"] = examples["candidates"][i]
                 yield encodings
         flatten_dataset = self.data_flatten(dataset)
         if candidates_ids is not None:
@@ -144,8 +179,10 @@ class Preprocessor:
         processed_dataset = preprocess(flatten_dataset, _preprocess_example, desc="Preprocessing")
         return processed_dataset
 
-    def dictionary_preprocess(self, dictionary: EntityDictionary) -> EntityDictionary:
-        def preprocess_example(name: str, description: str) -> BatchEncoding:
-            encodings  = self.process_candidate(name, description)
-            return encodings
-        return dictionary.with_encoding(preprocess_example)
+    def dictionary_preprocess(
+            self,
+            dictionary: EntityDictionary,
+            nil_name: Optional[str] = None,
+            nil_description: Optional[str] = None,
+        ) -> EntityDictionary:
+        return dictionary.with_encoding(self.process_candidates, nil_name=nil_name, nil_description=nil_description)

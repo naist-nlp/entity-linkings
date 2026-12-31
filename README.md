@@ -54,16 +54,21 @@ entitylinkings-train-retrieval \
     --train_batch_size 8 \
     --validation_batch_size 16 \
     --retriever_config e5bm25.yaml \
-    --training_config training_args.yaml \
-    --wandb
+    --indexer_config indexer.yaml \
+    --training_config training_args.yaml
 
 entitylinkings-build-index \
     --retriever_id  e5bm25 \
     --retriever_model_name_or_path save_model/ \
     --dictionary_id_or_path dictionary.jsonl \
     --output_dir e5bm25_index/ \
-    --retriever_config e5bm25.yaml
+    --indexer_config indexer.yaml
 ```
+
+A retriever is set up from three things:
+- `--retriever_config` (`e5bm25.yaml`) sets what the model is and is trained to do: tokens, prefixes, lengths, pooling, loss and so on. Training saves it with the model as `retriever_config.json`, and a trained model is then loaded with that file, so the other commands take no `--retriever_config` for it (passing one is an error). To change it, train again, or edit `retriever_config.json`. Models that are not trained here (BM25, Prior, a model on the Hub) still take `--retriever_config`.
+- `--indexer_config` (`indexer.yaml`) sets how the index is built and searched: batch sizes, HNSW and `fp16`. It is one file under an `indexer:` key, shared by all retrievers, each of which takes the fields its indexer has. It is not saved, and any command can take it.
+- `--attn_implementation` (e.g. `kernels-community/flash-attn2`) sets the attention the encoders are loaded with. Which ones work depends on the machine, so it is not saved either.
 
 Next, candidate reranker can trained with ```entitylinkings-train-reranker```.
 This example is the FEVRY with custom candidate retriever.
@@ -84,9 +89,10 @@ entitylinkings-train-reranker \
     --validation_batch_size 16 \
     --output_dir save_fevry/ \
     --reranker_config fevry.yaml \
-    --training_config training_args.yaml \
-    --wandb
+    --training_config training_args.yaml
 ```
+
+A trained reranker is saved with its config as `reranker_config.json`, as a retriever is, so evaluating it takes no `--reranker_config`.
 
 Finally, you can evaluate Retriever or Reranker with ```entitylinkings-eval-retrieval``` or ```entitylinkings-eval-reranker```, respectively.
 ```sh
@@ -96,7 +102,7 @@ entitylinkings-eval-retrieval \
     --retriever_index_dir e5bm25_index/ \
     --dictionary_id_or_path dictionary.jsonl \
     --test_file test.jsonl \
-    --retriever_config e5bm25.yaml \
+    --indexer_config indexer.yaml \
     --output_dir result/ \
     --test_batch_size 256 \
     --wandb
@@ -110,12 +116,15 @@ entitylinkings-eval-reranker \
     --retriever_model_name_or_path save_model/ \
     --dictionary_id_or_path dictionary.jsonl \
     --test_file test.jsonl \
-    --retriever_config e5bm25.yaml \
-    --reranker_config fevry.yaml \
+    --indexer_config indexer.yaml \
     --output_dir result/ \
     --test_batch_size 256 \
     --wandb
 ```
+
+To log to W&B, set `report_to: wandb` in `training_args.yaml` for training, and pass `--wandb`
+for evaluation. Either way, the run is configured with W&B's environment variables, such as
+`WANDB_PROJECT` and `WANDB_NAME`.
 
 You can change the arguments (e.g., context length) using configuration files.
 One file per model holds its own settings, and `training_args.yaml` holds the training

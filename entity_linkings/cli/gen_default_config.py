@@ -7,6 +7,7 @@ import yaml
 
 import entity_linkings
 from entity_linkings.trainer import TrainingArguments
+from entity_linkings.utils import INDEXER_CONFIG_SECTION
 
 training_arguments = [
     # Dataloader
@@ -64,7 +65,26 @@ def default_training_arguments() -> dict[str, Any]:
     return defaults
 
 
+def default_indexer_config(retriever_ids: list[str]) -> dict[str, Any]:
+    '''One indexer config for all the retrievers, each of which takes the fields its indexer has.
+
+    Where indexers differ on a default (search_batch_size is 1024 for BM25 and 128 for
+    the dense ones), the one with the most fields gives it, as the batch sizes of the
+    dense retrievers are the ones that need to fit on a GPU.
+    '''
+    indexer_configs = sorted(
+        {entity_linkings.get_retrievers(model_id).IndexerConfig for model_id in retriever_ids},
+        key=lambda c: len(fields(c)), reverse=True,
+    )
+    defaults: dict[str, Any] = {}
+    for indexer_config in indexer_configs:
+        for key, value in indexer_config().__dict__.items():
+            defaults.setdefault(key, value)
+    return defaults
+
+
 TRAINING_CONFIG_NAME = "training_args.yaml"
+INDEXER_CONFIG_NAME = "indexer.yaml"
 
 
 def write_yaml(output_path: str, content: dict) -> None:
@@ -77,12 +97,18 @@ def generate_config(output_dir: str) -> None:
     retriever_ids = entity_linkings.get_retriever_ids()
     reranker_ids = entity_linkings.get_reranker_ids()
 
+    # A retriever's config is saved with it when it is trained, and its indexer's is not,
+    # so the indexer config goes to a file of its own, shared by all the retrievers.
     for model_id in retriever_ids:
         retriever_cls = entity_linkings.get_retrievers(model_id)
         write_yaml(
             os.path.join(output_dir, f"{model_id}.yaml"),
             {f"{model_id}": retriever_cls.Config().__dict__},
         )
+    write_yaml(
+        os.path.join(output_dir, INDEXER_CONFIG_NAME),
+        {INDEXER_CONFIG_SECTION: default_indexer_config(retriever_ids)},
+    )
 
     for model_id in reranker_ids:
         reranker_cls = entity_linkings.get_rerankers(model_id)

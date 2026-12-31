@@ -30,7 +30,7 @@ class OpenAI_API:
             model_name (str): OpenAI's model name
             api_file (str): Path of file of OpenAI api token. I assume that the api_token of OpenAI is formatting as json.
             total_cost_limit (float): Limit of total cost. This API terminates the process if the output cost is exceed of the limit. (Currency: USD)
-            timeout (Optional[httpx.Timeout]): Timeout setting (Default: None)
+            timeout (Optional[openai.Timeout]): Timeout setting (Default: None)
         """
         self.client = OpenAI(organization=organization_key, api_key=token, timeout=DEFAULT_TIMEOUT)
         self.model_name = model_name

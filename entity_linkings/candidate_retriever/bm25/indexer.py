@@ -1,6 +1,7 @@
 import json
 import math
 import os
+from dataclasses import dataclass
 from logging import getLogger
 from typing import Literal, Optional, Union
 
@@ -22,16 +23,27 @@ class BM25Indexer(IndexerBase):
     BM25 retriever using bm25s (https://github.com/xhluca/bm25s)
     '''
 
+    @dataclass
+    class Config(IndexerBase.Config):
+        '''
+        Args:
+            - n_threads (int): Threads bm25s indexes and searches with, -1 for all of them
+            - search_batch_size (int): Queries searched at a time
+        '''
+        n_threads: int = -1
+        search_batch_size: int = 1024
+
+    config: Config
+
     def __init__(
             self,
             dictionary: EntityDictionary,
             language: str = "en",
-            n_threads: int = -1,
             subword_tokenizer: Optional[str] = None,
             query_type_for_candidate: Literal['mention', 'description'] = 'mention',
-            batch_size: int = 1024
+            config: Optional[Config] = None,
         ) -> None:
-        super().__init__(dictionary)
+        super().__init__(dictionary, config)
         if subword_tokenizer is not None:
             from transformers import AutoTokenizer
             self.tokenizer = AutoTokenizer.from_pretrained(subword_tokenizer)
@@ -41,9 +53,9 @@ class BM25Indexer(IndexerBase):
                 self.tokenize_func = self.whitespace_tokenize
             else:
                 raise NotImplementedError(f"Language {language} is not supported yet.")
-        self.n_threads = n_threads
+        self.n_threads = self.config.n_threads
         self.query_type_for_candidate = query_type_for_candidate
-        self.batch_size = batch_size
+        self.batch_size = self.config.search_batch_size
 
     def whitespace_tokenize(self, texts: Union[str, list[str]]) -> Tokenized:
         def _tokenize(text: list[str]) -> list[str]:

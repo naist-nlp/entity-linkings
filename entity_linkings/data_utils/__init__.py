@@ -6,6 +6,7 @@ from .utils import (
     filter_nil_entities,
     sample_range_excluding,
     truncate_around_mention,
+    warn_unknown_labels,
 )
 
 __all__ = [
@@ -15,6 +16,7 @@ __all__ = [
     "cut_context_window",
     "sample_range_excluding",
     "truncate_around_mention",
+    "warn_unknown_labels",
     "preprocess",
     "Preprocessor",
 ]

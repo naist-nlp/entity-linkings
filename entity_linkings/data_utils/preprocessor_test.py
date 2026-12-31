@@ -64,6 +64,31 @@ class TestPreprocessor:
             assert isinstance(entry["encoding"], list)
             assert len(entry["encoding"]) <= 32
 
+    @pytest.mark.parametrize("model_name", MODELS)
+    @pytest.mark.parametrize("max_candidate_length", [32, 4])
+    def test_dictionary_preprocess_matches_one_candidate_at_a_time(self, model_name: str, max_candidate_length: int) -> None:
+        tokenizer = AutoTokenizer.from_pretrained(model_name)
+        tokenizer.add_special_tokens({"additional_special_tokens": ["[ENT_START]", "[ENT_END]", "[ENTITY]"]})
+        preprocessor = Preprocessor(tokenizer=tokenizer, ent_start_token="[ENT_START]", ent_end_token="[ENT_END]", entity_token="[ENTITY]", max_candidate_length=max_candidate_length)
+        for entry in preprocessor.dictionary_preprocess(dictionary):
+            assert entry["encoding"] == preprocessor.process_candidate(entry["name"], entry["description"])
+
+    @pytest.mark.parametrize("model_name", MODELS)
+    @pytest.mark.parametrize("with_candidates", [False, True])
+    def test_dataset_preprocess_matches_one_mention_at_a_time(self, model_name: str, with_candidates: bool) -> None:
+        tokenizer = AutoTokenizer.from_pretrained(model_name)
+        tokenizer.add_special_tokens({"additional_special_tokens": ["[ENT_START]", "[ENT_END]", "[ENTITY]"]})
+        preprocessor = Preprocessor(tokenizer=tokenizer, ent_start_token="[ENT_START]", ent_end_token="[ENT_END]", entity_token="[ENTITY]", max_context_length=16)
+        candidates = candidates_ids if with_candidates else None
+        expected = [
+            dict(preprocessor.process_context(
+                row["text"], row["entity"]["start"], row["entity"]["end"],
+                candidates[i] if candidates else None, row["entity"]["label"],
+            ))
+            for i, row in enumerate(preprocessor.data_flatten(dataset))
+        ]
+        assert list(preprocessor.dataset_preprocess(dataset, candidates)) == expected
+
     def test_process_context(self) -> None:
         tokenizer = AutoTokenizer.from_pretrained(MODELS[0])
         tokenizer.add_special_tokens({"additional_special_tokens": ["[ENT_START]", "[ENT_END]", "[ENTITY]"]})

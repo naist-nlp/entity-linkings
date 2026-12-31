@@ -1,8 +1,10 @@
 import logging
 from dataclasses import dataclass
-from typing import Any, Optional, Union
+from datetime import timedelta
+from typing import Any, Callable, Optional, TypeVar, Union
 
 import torch
+import torch.distributed as dist
 import torch.nn as nn
 import transformers
 from transformers import Trainer
@@ -37,7 +39,48 @@ class TrainingArguments(transformers.TrainingArguments):
     eval_on_start: bool = False
 
 
+T = TypeVar("T")
+
+# How long the other processes wait for the main one in run_on_main_process. Mining hard
+# negatives over a dictionary of millions of entities can outlast ddp_timeout (30 minutes
+# by default), and torchrun tears the job down anyway if the main process fails.
+MAIN_PROCESS_WAIT = timedelta(hours=24)
+
+
+def run_on_main_process(training_args: TrainingArguments, fn: Callable[[], T]) -> T:
+    '''Run fn on the main process only and hand its result to every process.
+
+    Under torchrun each process would otherwise repeat work whose result they all need,
+    such as building an index of the whole dictionary and searching it for hard negatives.
+    The others wait on a gloo group of their own, so neither the wait nor the result
+    (pickled and sent from the CPU) touches the GPUs or the timeout of the NCCL group.
+    '''
+    # Reading world_size sets up the devices, which starts the process group under torchrun
+    if training_args.world_size <= 1 or not dist.is_initialized():
+        return fn()
+    group = dist.new_group(backend="gloo", timeout=MAIN_PROCESS_WAIT)
+    try:
+        result = [fn() if training_args.process_index == 0 else None]
+        dist.broadcast_object_list(result, src=0, group=group)
+    finally:
+        dist.destroy_process_group(group)
+    return result[0]
+
+
 class EntityLinkingTrainer(Trainer):
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        # nn.DataParallel cuts every tensor of the batch along dim 0 on its own. A retriever's
+        # candidates are shared by the whole batch and its labels index into all of them, so
+        # each GPU would get labels pointing past or beside its share of the candidates.
+        if self.args.n_gpu > 1 and hasattr(self.model, "score_embeddings"):
+            raise ValueError(
+                f"{self.args.n_gpu} GPUs are visible to a single process, so Trainer would use "
+                "nn.DataParallel, which breaks the retriever's in-batch labels. Launch one process "
+                "per GPU instead, e.g. `torchrun --nproc_per_node N --no-python "
+                "entitylinkings-train-retrieval ...`, or make one GPU visible."
+            )
+
     def compute_loss(
         self,
         model: nn.Module,
@@ -101,7 +144,29 @@ class EntityLinkingTrainer(Trainer):
     def save_model(self, output_dir: Optional[str] = None, _internal_call: bool = False) -> None:
         if output_dir is None:
             output_dir = self.args.output_dir
-        self.model.save_pretrained(output_dir)
+        # Trainer calls this on every process under torchrun; only the main one writes
+        if self.args.should_save:
+            self.model.save_pretrained(output_dir)
+
+    # save_model writes a checkpoint with the model's own save_pretrained, in a layout
+    # that Trainer's loading does not know: it would match none of the parameter names,
+    # and keep the weights it has with only a warning. A model with load_weights reads
+    # its checkpoints back itself; one of transformers is left to Trainer.
+    def _load_from_checkpoint(self, resume_from_checkpoint: str, model: Optional[nn.Module] = None) -> None:
+        load_weights = getattr(self.accelerator.unwrap_model(model if model is not None else self.model), "load_weights", None)
+        if callable(load_weights):
+            logger.info(f"Loading model weights from {resume_from_checkpoint}.")
+            load_weights(resume_from_checkpoint)
+        else:
+            super()._load_from_checkpoint(resume_from_checkpoint, model)
+
+    def _load_best_model(self) -> None:
+        load_weights = getattr(self.model, "load_weights", None)
+        if callable(load_weights) and self.state.best_model_checkpoint is not None:
+            logger.info(f"Loading best model from {self.state.best_model_checkpoint} (score: {self.state.best_metric}).")
+            load_weights(self.state.best_model_checkpoint)
+        else:
+            super()._load_best_model()
 
     def prediction_step(
         self,

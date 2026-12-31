@@ -12,6 +12,7 @@ from transformers.trainer_utils import TrainOutput
 
 from entity_linkings.trainer import EntityLinkingTrainer, TrainingArguments
 from entity_linkings.utils import BaseSystemOutput, calculate_top1_accuracy
+from entity_linkings.utils.modeling import from_pretrained
 
 from ..base import RerankerBase, RetrieverBase
 from .collator import CollatorForFusioned
@@ -45,6 +46,7 @@ class FUSIONED(RerankerBase):
         ent_start_token: str = "<extra_id_6>"
         ent_end_token: str = "<extra_id_7>"
         nil_token: str = "[NIL]"
+        nil_description: str = "[NIL] is an entity that does not exist in this dictionary."
 
     config: Config
 
@@ -55,7 +57,7 @@ class FUSIONED(RerankerBase):
             self.model = FusionDecoder.from_pretrained(self.config.model_name_or_path)
         else:
             self.tokenizer.add_special_tokens({"additional_special_tokens": [self.config.nil_token]})
-            t5 = AutoModelForSeq2SeqLM.from_pretrained(self.config.model_name_or_path)
+            t5 = from_pretrained(AutoModelForSeq2SeqLM, self.config.model_name_or_path)
             t5.resize_token_embeddings(len(self.tokenizer))
             self.model = FusionDecoder(t5.config)
             self.model.load_t5(t5.state_dict())
@@ -71,7 +73,15 @@ class FUSIONED(RerankerBase):
             max_candidate_length=self.config.max_candidate_length,
             context_window_chars=self.config.context_window_chars,
         )
-        self.dictionary = self.preprocessor.dictionary_preprocess(self.retriever.dictionary)
+        self.dictionary = self.preprocessor.dictionary_preprocess(
+            self.retriever.dictionary, nil_name=self.config.nil_token, nil_description=self.config.nil_description
+        )
+
+    def save_pretrained(self, save_directory: str) -> None:
+        os.makedirs(save_directory, exist_ok=True)
+        self.model.save_pretrained(save_directory)
+        self.tokenizer.save_pretrained(save_directory)
+        self.save_config(save_directory)
 
     def train(
         self,
@@ -84,21 +94,12 @@ class FUSIONED(RerankerBase):
             training_args = TrainingArguments()
         set_seed(training_args.seed)
 
-        train_candidates = self.retriever.retrieve_candidates(
-            train_dataset,
-            only_negative=True,
-            top_k=num_candidates,
-            batch_size=training_args.per_device_eval_batch_size,
+        train_candidates, eval_candidates = self.retrieve_training_candidates(
+            train_dataset, eval_dataset, num_candidates, training_args
         )
         train_dataset = self.preprocessor.dataset_preprocess(train_dataset, train_candidates)
 
         if eval_dataset is not None:
-            eval_candidates = self.retriever.retrieve_candidates(
-                eval_dataset,
-                only_negative=True,
-                top_k=num_candidates,
-                batch_size=training_args.per_device_eval_batch_size,
-            )
             eval_dataset = self.preprocessor.dataset_preprocess(eval_dataset, eval_candidates)
 
         trainer = EntityLinkingTrainer(
@@ -118,9 +119,9 @@ class FUSIONED(RerankerBase):
 
         results = trainer.train(resume_from_checkpoint=checkpoint)
         trainer.log_metrics("train", results.metrics)
-        if training_args.output_dir is not None:
-            self.model.save_pretrained(training_args.output_dir)
-            self.tokenizer.save_pretrained(training_args.output_dir)
+        # Under torchrun every process gets here; only the main one writes the files
+        if training_args.output_dir is not None and trainer.is_world_process_zero():
+            self.save_pretrained(training_args.output_dir)
             trainer.save_state()
             trainer.save_metrics("train", results.metrics)
         return results
@@ -128,7 +129,7 @@ class FUSIONED(RerankerBase):
     @torch.no_grad()
     def evaluate(self, dataset: Dataset, num_candidates: int = 30, batch_size: int = 32, **args: int) -> dict[str, float]:
         candidates = self.retriever.retrieve_candidates(
-            dataset, only_negative=False, top_k=num_candidates, batch_size=batch_size,
+            dataset, only_negative=False, top_k=num_candidates,
         )
 
         device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
