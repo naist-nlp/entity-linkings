@@ -50,6 +50,17 @@ def test_a_saved_config_takes_no_other() -> None:
             DUALENCODER.load_config(tmpdir, model={"max_context_length": 64})
 
 
+def test_training_from_a_saved_config_changes_only_the_values_given(tmp_path: Path) -> None:
+    from .dualencoder import DUALENCODER
+    (tmp_path / CONFIG_NAME).write_text(json.dumps({"retriever": "DUALENCODER", "max_context_length": 32, "temperature": 0.5}))
+    config = DUALENCODER.load_config(str(tmp_path), model={"temperature": 0.1}, override=True)
+    assert (config.max_context_length, config.temperature) == (32, 0.1)
+    # Without any, the saved config is kept as it is rather than replaced by the defaults
+    assert DUALENCODER.load_config(str(tmp_path), model={}, override=True).max_context_length == 32
+    with pytest.raises(TypeError):
+        DUALENCODER.load_config(str(tmp_path), model={"no_such_field": 1}, override=True)
+
+
 def test_load_config_drops_fields_the_config_no_longer_has(tmp_path: Path) -> None:
     # e.g. attn_implementation, which a retriever saved before it moved out of the config holds
     (tmp_path / CONFIG_NAME).write_text(json.dumps({"retriever": "RetrieverBase", "attn_implementation": "eager"}))

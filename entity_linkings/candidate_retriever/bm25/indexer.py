@@ -18,6 +18,21 @@ from ..base import IndexerBase
 logger = getLogger(__name__)
 
 
+def name_and_description(entity: dict) -> str:
+    '''The text an entity is indexed as with query_type_for_candidate "description".
+
+    Its name alone if it has no description. The default description the models encode
+    such an entity with would only add the same words to every one of them, which BM25
+    would match.
+    '''
+    return f"{entity['name']}: {entity['description']}" if entity.get("description") else entity["name"]
+
+
+def description_or_name(entity: dict) -> str:
+    '''The text searched with for a gold entity with query_type_for_candidate "description".'''
+    return entity["description"] if entity.get("description") else entity["name"]
+
+
 class BM25Indexer(IndexerBase):
     '''
     BM25 retriever using bm25s (https://github.com/xhluca/bm25s)
@@ -25,10 +40,11 @@ class BM25Indexer(IndexerBase):
 
     @dataclass
     class Config(IndexerBase.Config):
-        '''
-        Args:
-            - n_threads (int): Threads bm25s indexes and searches with, -1 for all of them
-            - search_batch_size (int): Queries searched at a time
+        '''How the BM25 index is built and searched.
+
+        Attributes:
+            n_threads: Threads bm25s indexes and searches with, -1 for all of them.
+            search_batch_size: Queries searched at a time.
         '''
         n_threads: int = -1
         search_batch_size: int = 1024
@@ -94,7 +110,7 @@ class BM25Indexer(IndexerBase):
                 if self.query_type_for_candidate == 'mention':
                     descriptions.append(entity['name'])
                 else:
-                    descriptions.append(f"{entity['name']}: {entity['description']}")
+                    descriptions.append(name_and_description(entity))
             corpus_tokens = self.tokenize_func(descriptions)
             self.index.index(corpus_tokens)
 

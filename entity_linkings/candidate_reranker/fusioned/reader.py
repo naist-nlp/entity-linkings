@@ -9,12 +9,60 @@ from transformers.models.t5.modeling_t5 import T5Stack
 
 WRAPPED_ENCODER_EMBED_KEY = "encoder.encoder.embed_tokens.weight"
 T5_ENCODER_EMBED_KEY = "encoder.embed_tokens.weight"
+LM_HEAD_KEY = "lm_head.weight"
+# The weights of a plain T5 (a base model, or a FusionDecoder saved with its encoder
+# unwrapped) renamed to where they sit behind EncoderWrapper and CheckpointWrapper.
+# Keys already wrapped start with "encoder.encoder." and are left as they are.
+PLAIN_T5_KEY_MAPPING = {
+    r"^encoder\.block\.(\d+)\.": r"encoder.encoder.block.\1.module.",
+    r"^encoder\.final_layer_norm\.": "encoder.encoder.final_layer_norm.",
+    r"^encoder\.embed_tokens\.": "encoder.encoder.embed_tokens.",
+}
 
 
 class FusionDecoder(T5ForConditionalGeneration):
     def __init__(self, config: T5Config) -> None:
         super().__init__(config)
         self.wrap_encoder()
+
+    @classmethod
+    def from_pretrained(cls, *args: Any, **kwargs: Any) -> "FusionDecoder":
+        """
+        Load a FusionDecoder, or the weights of a plain T5 into one.
+
+        A FusionDecoder saved with its encoder wrapped, one saved with it unwrapped, and a
+        T5 on the Hub (google/flan-t5-base, say) are all read.
+
+        It is saved with the encoder wrapped all the same, as versions before this one
+        read only that. transformers reverts on saving the renamings it loaded with, and
+        would otherwise write back the plain T5 names.
+        """
+        kwargs.setdefault("key_mapping", PLAIN_T5_KEY_MAPPING)
+        model = super().from_pretrained(*args, **kwargs)
+        conversions = getattr(model, "_weight_conversions", None)
+        if conversions is not None:
+            model._weight_conversions = [
+                c for c in conversions if not set(getattr(c, "source_patterns", [])) & PLAIN_T5_KEY_MAPPING.keys()
+            ]
+        return model
+
+    def ties_lm_head(self) -> bool:
+        """
+        Whether lm_head shares the weights of the input embeddings.
+
+        transformers 5 forces `tie_word_embeddings` of a T5Config to True, and keeps what
+        the saved config said as `scale_decoder_outputs`, the two going together in T5:
+        the original T5 ties them and scales, T5 v1.1 and FLAN-T5 do neither. Tying them
+        for the latter would overwrite one with the other, when loading its state dict
+        or resizing its embeddings.
+        """
+        return getattr(self.config, "scale_decoder_outputs", True)
+
+    def get_expanded_tied_weights_keys(self, all_submodels: bool = False) -> dict:
+        tied = super().get_expanded_tied_weights_keys(all_submodels=all_submodels)
+        if not self.ties_lm_head():
+            tied.pop(LM_HEAD_KEY, None)
+        return tied
 
     def forward(
             self,
@@ -115,6 +163,13 @@ class EncoderWrapper(torch.nn.Module):
     @embed_tokens.setter
     def embed_tokens(self, value: nn.Module) -> None:
         self.encoder.embed_tokens = value
+
+    # T5 sets the encoder's input embeddings through these when it resizes them
+    def get_input_embeddings(self) -> nn.Module:
+        return self.encoder.get_input_embeddings()
+
+    def set_input_embeddings(self, new_embeddings: nn.Module) -> None:
+        self.encoder.set_input_embeddings(new_embeddings)
 
     def forward(self, input_ids: torch.Tensor, attention_mask: torch.Tensor, **kwargs: Any) -> BaseModelOutput:
         bs, total_length = input_ids.size()

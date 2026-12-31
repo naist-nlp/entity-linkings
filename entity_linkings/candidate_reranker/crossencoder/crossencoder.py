@@ -20,12 +20,28 @@ from .encoder import Encoder
 
 
 class CROSSENCODER(RerankerBase):
-    """ BLINK: Scalable Zero-shot Entity Linking with Dense Entity Retrieval (https://aclanthology.org/2020.emnlp-main.519/)
+    """The cross-encoder of BLINK (Wu et al., 2020): a mention and a candidate encoded together, and scored.
+
+    The context of the mention, marked with ``ent_start_token`` and ``ent_end_token``, and
+    the name and description of a candidate, joined by ``entity_token``, make one input.
     """
 
     @dataclass
     class Config(RerankerBase.Config):
-        """ BLINK configuration
+        """
+        Attributes:
+            model_name_or_path: The base model, or a trained reranker.
+            ent_start_token: The token added before the mention in its context.
+            ent_end_token: The token added after the mention in its context.
+            entity_token: The token between the name and the description of a candidate.
+            nil_token: The name the NIL entity is encoded with.
+            nil_description: The description the NIL entity is encoded with.
+            pooling: How the input becomes the vector it is scored from: ``"first"``,
+                ``"mean"``, ``"last"`` or ``"concat"``.
+            max_context_length: The tokens of the context of a mention, cut around it.
+            max_candidate_length: The tokens of a candidate.
+            context_window_chars: The characters of the text around a mention kept
+                before tokenizing.
         """
         model_name_or_path: str = "google-bert/bert-base-uncased"
         ent_start_token: str = "[START_ENT]"

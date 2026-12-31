@@ -26,6 +26,23 @@ class EntityDictionaryConfig(datasets.BuilderConfig):
 
 
 class EntityDictionary(abc.ABC):
+    '''The entities to link mentions to, with the NIL entity added at the end.
+
+    Usually made with load_dictionary. An entity is looked up by its id with
+    ``dictionary(entity_id)``, and by its position with ``dictionary[index]``. Each one is a
+    dict with its ``id``, ``name`` and ``description``, and, in the copy a model encodes
+    (see with_encoding), its ``encoding``.
+
+    Args:
+        dictionary: The entities, with an ``id``, a ``name`` and a ``description`` each.
+        nil_id: The id of the NIL entity, which the ids missing from the dictionary
+            resolve to.
+        nil_name: The name of the NIL entity.
+        nil_description: The description of the NIL entity.
+        default_description: The description of an entity that has none, formatted with
+            its ``name``.
+        cache_dir: Where the datasets library caches what it processes.
+    '''
     def __init__(
             self,
             dictionary: Dataset,
@@ -50,6 +67,7 @@ class EntityDictionary(abc.ABC):
         self.cache_dir = cache_dir
 
     def __call__(self, entity_id: str) -> Entity:
+        '''The entity with the id entity_id, or the NIL entity if there is none.'''
         if entity_id in self.id_to_index:
             index = self.id_to_index[entity_id]
             return self.entity_dict[index]
@@ -71,12 +89,14 @@ class EntityDictionary(abc.ABC):
         return self.entity_dict.__repr__()
 
     def get_label_id(self, entity_id: str) -> int:
+        '''The position of the entity with the id entity_id, or of the NIL entity if there is none.'''
         if entity_id in self.id_to_index:
             return self.id_to_index[entity_id]
         else:
             return self.id_to_index[self.nil_id]
 
     def get_from_title(self, title: str) -> Entity:
+        '''The entity named title, or the NIL entity if there is none. With several of that name, the last one.'''
         if title in self.title_to_index:
             index = self.title_to_index[title]
             return self.entity_dict[index]
@@ -85,15 +105,19 @@ class EntityDictionary(abc.ABC):
             return self.entity_dict[nil_index]
 
     def get_entity_ids(self) -> list[str]:
+        '''The ids of the entities, in their order, the NIL entity's last.'''
         return list(self.entity_dict["id"])
 
     def get_entity_names(self) -> list[str]:
+        '''The names of the entities, in their order.'''
         return list(self.entity_dict["name"])
 
     def get_entity_descriptions(self) -> list[str]:
+        '''The descriptions of the entities, in their order, as they are stored.'''
         return list(self.entity_dict["description"])
 
     def convert_description(self, name: str, description: Optional[str] = None) -> str:
+        '''description, or default_description formatted with name if it is empty.'''
         if description:
             return description
         else:
@@ -107,6 +131,17 @@ class EntityDictionary(abc.ABC):
             nil_description: Optional[str] = None,
         ) -> "EntityDictionary":
         '''Return a copy carrying the encodings, leaving this dictionary as it was.
+
+        Args:
+            tokenizer_func: Encodes the entities of a batch, from their names and their
+                descriptions, and returns one encoding for each.
+            training_arguments: Under distributed training, encode on the main process
+                first, so that the others read its cache.
+            nil_name: The name to give the NIL entity in the copy.
+            nil_description: The description to give the NIL entity in the copy.
+
+        Returns:
+            The copy, whose entities have an ``encoding``.
 
         `tokenizer_func` is handed the names and the descriptions of a whole batch and
         returns one encoding for each, so the tokenizer can be called once per batch.

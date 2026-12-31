@@ -15,29 +15,21 @@ from .preprocessor import TextEmbeddingPreprocessor
 logger = logging.getLogger(__name__)
 
 class TEXTEMBEDDING(DUALENCODER):
-    '''
-    Span-level Entity Retrieval for Text Embedding Model
+    '''A text embedding model, such as E5, one encoder for the mentions and the entities.
+
+    It is trained and searched as DUALENCODER is, but the texts start with the prefixes
+    the model was trained with (e.g. ``"query: "`` and ``"passage: "`` for E5).
     '''
 
     @dataclass
     class Config(DUALENCODER.Config):
-        '''Retrieval configuration
-        Args:
-            - model (str): Pre-trained model name or path for mention and entity encoders
-            - start_ent_token (str): Special token to indicate the start of entity mention
-            - end_ent_token (str): Special token to indicate the end of entity mention
-            - entity_token (str): Special token to indicate the entity
-            - nil_token (str): Special token for NIL entity
-            - nil_description (str): Description of the NIL entity
-            - max_context_length (int): Maximum sequence length for mention context
-            - max_candidate_length (int): Maximum sequence length for entity context
-            - pooling (str): Pooling method for obtaining fixed-size representations
-            - metric (str): Similarity metric for retrieval ('inner_product', 'cosine', 'euclidean')
-            - loss (str): Loss function for training ('cross_entropy' or 'triplet_margin')
-            - temperature (float): Temperature for scaling similarity scores
-            - prefix_context (str): Prefix to add to input texts
-            - prefix_candidate (str): Prefix to add to candidate texts
-            - task_description (str): Task description to add to input texts
+        '''The fields of DUALENCODER.Config, with other defaults, and these.
+
+        Attributes:
+            prefix_context: The prefix of a mention's context.
+            prefix_candidate: The prefix of an entity.
+            task_description: An instruction for instruction-tuned models, added before
+                prefix_context as ``"Instruct: <task_description>\\n"``. Left out if empty.
         '''
         model_name_or_path: str = "intfloat/e5-base"
         pooling: str = 'mean'

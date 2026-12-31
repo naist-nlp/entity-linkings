@@ -17,10 +17,27 @@ logger.setLevel("INFO")
 
 
 class CHATEL(RerankerBase):
-    """ Entity Disambiguation via Fusion Entity Decoding
+    """ChatEL (Ding et al., 2024): an LLM, through the OpenAI API, asked which candidate a mention is. Not trained.
+
+    The answers are cached in ``.cache/<model_name_or_path>.jsonl`` of the working
+    directory, so that the same prompt is not sent twice.
     """
     @dataclass
     class Config(RerankerBase.Config):
+        '''
+        Attributes:
+            model_name_or_path: The OpenAI model, e.g. ``"gpt-4o-mini"``.
+            num_description_characters: The characters of a candidate's description put
+                in the prompt.
+            max_generation_length: The tokens of the answer at most.
+            context_window_chars: The characters of the text around a mention put in the
+                prompt.
+            temperature: The sampling temperature.
+            top_p: The nucleus sampling probability.
+            seed: The seed of the sampling.
+            token: The OpenAI API key.
+            organization_key: The OpenAI organization.
+        '''
         model_name_or_path: str = "gpt-4o-mini"
         num_description_characters: int = 200
         max_generation_length: int = 100

@@ -21,11 +21,26 @@ from ..textembedding import TEXTEMBEDDING
 
 
 class E5BM25(TEXTEMBEDDING):
-    """ E5BM25: Text Embedding Models for Entity Linking
+    """TEXTEMBEDDING trained with hard negatives from BM25 (Nakatani et al., 2025).
+
+    In training, the hard negatives of a mention are taken from its top
+    ``candidate_pool_size`` candidates by BM25, rather than from its own index. It is
+    searched as TEXTEMBEDDING is.
     """
 
     @dataclass
     class Config(TEXTEMBEDDING.Config):
+        """The fields of TEXTEMBEDDING.Config, and these.
+
+        Attributes:
+            candidate_pool_size: The candidates by BM25 the hard negatives are taken from.
+            random_negative_sampling: Take the hard negatives at random from the pool,
+                rather than the top ones.
+            query_type_for_candidate: How BM25 searches, see BM25.Config.
+            language: The language of BM25's tokenizer, see BM25.Config.
+            subword_tokenizer: Split the texts for BM25 into subwords with the tokenizer
+                of model_name_or_path.
+        """
         model_name_or_path: str = "intfloat/e5-base"
         candidate_pool_size: int = 40
         random_negative_sampling: bool = True

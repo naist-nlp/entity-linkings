@@ -7,7 +7,7 @@ import torch
 from datasets import Dataset
 from torch.utils.data import DataLoader, SequentialSampler
 from tqdm.auto import tqdm
-from transformers import AutoModelForSeq2SeqLM, AutoTokenizer, set_seed
+from transformers import AutoTokenizer, set_seed
 from transformers.trainer_utils import TrainOutput
 
 from entity_linkings.trainer import EntityLinkingTrainer, TrainingArguments
@@ -24,11 +24,33 @@ logger.setLevel("INFO")
 
 
 class FUSIONED(RerankerBase):
-    """ Entity Disambiguation via Fusion Entity Decoding
+    """FusionED (Wang et al., 2024): the name of the entity generated from the mention and its candidates.
+
+    A T5 encodes the context of the mention with each candidate, and its decoder reads
+    them together (fusion-in-decoder) and generates the name of the one it links to.
     """
 
     @dataclass
     class Config(RerankerBase.Config):
+        """
+        Attributes:
+            model_name_or_path: The base T5, or a trained reranker.
+            max_context_length: The tokens of the context of a mention, cut around it.
+            max_candidate_length: The tokens of a candidate.
+            context_window_chars: The characters of the text around a mention kept
+                before tokenizing.
+            use_checkpoint: Recompute the encoder's activations in the backward pass,
+                to save memory.
+            num_beams: The beams of the generation.
+            max_new_tokens: The tokens generated at most.
+            min_length: The tokens generated at least.
+            title_token: The token before the name of a candidate.
+            entity_token: The token between the name and the description of a candidate.
+            ent_start_token: The token added before the mention in its context.
+            ent_end_token: The token added after the mention in its context.
+            nil_token: The name the NIL entity is encoded with.
+            nil_description: The description the NIL entity is encoded with.
+        """
         model_name_or_path: str = "google/flan-t5-base"
         max_context_length: int = 128
         max_candidate_length: int = 50
@@ -37,30 +59,27 @@ class FUSIONED(RerankerBase):
         num_beams: int = 3
         max_new_tokens: int = 200
         min_length: int = 1
-        document_token: str = "<extra_id_0>"
-        passage_token: str = "<extra_id_1>"
         title_token: str = "<extra_id_2>"
-        description_token: str = "<extra_id_3>"
         entity_token: str = "<extra_id_4>"
-        mention_token: str = "<extra_id_5>"
         ent_start_token: str = "<extra_id_6>"
         ent_end_token: str = "<extra_id_7>"
         nil_token: str = "[NIL]"
         nil_description: str = "[NIL] is an entity that does not exist in this dictionary."
 
     config: Config
+    # Never used: description_token was, before entity_token took its place (0.1.x)
+    REMOVED_CONFIG_FIELDS = frozenset({"document_token", "passage_token", "description_token", "mention_token"})
 
     def __init__(self, retriever: RetrieverBase, config: Optional[Config] = None) -> None:
         super().__init__(retriever, config)
         self.tokenizer = AutoTokenizer.from_pretrained(self.config.model_name_or_path)
-        if os.path.exists(self.config.model_name_or_path):
-            self.model = FusionDecoder.from_pretrained(self.config.model_name_or_path)
-        else:
+        # A base T5 is read into a FusionDecoder as it is, and resized there: resizing a
+        # plain T5 under transformers 5 ties its lm_head to the input embeddings, which
+        # overwrites the lm_head of FLAN-T5 (see FusionDecoder.ties_lm_head)
+        self.model = from_pretrained(FusionDecoder, self.config.model_name_or_path)
+        if not os.path.exists(self.config.model_name_or_path):
             self.tokenizer.add_special_tokens({"additional_special_tokens": [self.config.nil_token]})
-            t5 = from_pretrained(AutoModelForSeq2SeqLM, self.config.model_name_or_path)
-            t5.resize_token_embeddings(len(self.tokenizer))
-            self.model = FusionDecoder(t5.config)
-            self.model.load_t5(t5.state_dict())
+            self.model.resize_token_embeddings(len(self.tokenizer))
         self.model.set_checkpoint(self.config.use_checkpoint)
 
         self.preprocessor = FusionedPreprocessor(

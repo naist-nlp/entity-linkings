@@ -20,10 +20,24 @@ from .span_classifier import SpanClassifier
 
 
 class FEVRY(RerankerBase):
+    '''The entity linker of Févry et al. (2020): a mention scored against an embedding learned for each entity.
+
+    The embeddings are indexed by the rows of the dictionary it is trained with, so it is
+    loaded with that dictionary, and refuses one with another number of entities.
+    '''
 
     @dataclass
     class Config(RerankerBase.Config):
-        '''FEVRY configuration
+        '''
+        Attributes:
+            model_name_or_path: The base model of the mention encoder, or a trained
+                reranker.
+            ent_start_token: The token added before the mention in its context.
+            ent_end_token: The token added after the mention in its context.
+            nil_token: The token added to the tokenizer for the NIL entity.
+            max_context_length: The tokens of the context of a mention, cut around it.
+            context_window_chars: The characters of the text around a mention kept
+                before tokenizing.
         '''
         model_name_or_path: str = "google-bert/bert-base-uncased"
         ent_start_token: str = "[START_ENT]"
@@ -39,6 +53,13 @@ class FEVRY(RerankerBase):
         if os.path.exists(self.config.model_name_or_path):
             self.tokenizer = AutoTokenizer.from_pretrained(self.config.model_name_or_path)
             self.model = SpanClassifier.from_pretrained(self.config.model_name_or_path)
+            # Its entity embeddings are indexed by the rows of the dictionary trained with
+            num_entities = self.model.config["num_entities"]
+            if num_entities != len(self.dictionary):
+                raise ValueError(
+                    f"{self.config.model_name_or_path} was trained with a dictionary of {num_entities} entities, "
+                    f"but the one given holds {len(self.dictionary)}. Pass the dictionary it was trained with."
+                )
         else:
             self.tokenizer = AutoTokenizer.from_pretrained(self.config.model_name_or_path)
             special_tokens = [self.config.ent_start_token, self.config.ent_end_token, self.config.nil_token]

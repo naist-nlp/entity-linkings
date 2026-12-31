@@ -1,5 +1,6 @@
 import tempfile
 from importlib.resources import files
+from pathlib import Path
 
 import pytest
 from datasets import load_dataset
@@ -53,6 +54,17 @@ class TestFEVRY:
             )
             assert isinstance(result, TrainOutput)
             assert hasattr(result, 'metrics')
+
+    def test_a_saved_model_refuses_another_dictionary(self, tmp_path: Path) -> None:
+        model = FEVRY(retriever=retriever, config=FEVRY.Config(model_name_or_path=MODELS[0]))
+        model.save_pretrained(str(tmp_path / "model"))
+        FEVRY.from_pretrained(str(tmp_path / "model"), retriever)
+
+        smaller_path = tmp_path / "dictionary.jsonl"
+        smaller_path.write_text("".join(open(dictionary_path).readlines()[:3]))
+        smaller = load_dictionary(str(smaller_path))
+        with pytest.raises(ValueError, match="entities"):
+            FEVRY.from_pretrained(str(tmp_path / "model"), retriever_cls(dictionary=smaller))
 
     def test_evaluate(self) -> None:
         model = FEVRY(retriever=retriever, config=FEVRY.Config(model_name_or_path=MODELS[0]))
